@@ -166,11 +166,13 @@ def build_auth_router(service):
             return [user_view(row) for row in session.scalars(select(UserAccount).order_by(UserAccount.created_at))]
     @router.post('/admin/users',status_code=201)
     def create_user(request:Request,data:NewUser):
-        admin(request);password=data.password.get_secret_value() if data.password else secrets.token_urlsafe(15)
+        actor=admin(request);password=data.password.get_secret_value() if data.password else secrets.token_urlsafe(15)
         try:
             with Session(service.engine) as session,session.begin():
                 row=UserAccount(id=str(uuid4()),username=data.username,display_name=data.display_name.strip() or data.username,password_hash=hash_password(password),role='member',is_active=True,must_change_password=True,failed_attempts=0,locked_until=0,created_at=now())
                 session.add(row);session.flush();result=user_view(row)
+                from app.admin_center import audit
+                audit(session,actor,'member.create',row.id)
         except IntegrityError:raise HTTPException(409,'账号已存在。') from None
         return {'user':result,'temporary_password':password}
     @router.put('/admin/users/{identifier}')
@@ -183,6 +185,8 @@ def build_auth_router(service):
             row.display_name=data.display_name.strip() or row.username
             if row.is_active and not data.is_active:service.revoke(session,row.id)
             row.is_active=data.is_active
+            from app.admin_center import audit
+            audit(session,actor,'member.update',row.id,{'is_active':row.is_active})
             return user_view(row)
     @router.post('/admin/users/{identifier}/reset-password')
     def reset_password(request:Request,identifier:UUID):
@@ -194,6 +198,8 @@ def build_auth_router(service):
             password=secrets.token_urlsafe(15);row.password_hash=hash_password(password)
             row.must_change_password=True;row.failed_attempts=0;row.locked_until=0
             service.revoke(session,row.id)
+            from app.admin_center import audit
+            audit(session,actor,'member.reset_password',row.id)
             return {'user':user_view(row),'temporary_password':password}
     return router
 

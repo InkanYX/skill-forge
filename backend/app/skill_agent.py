@@ -180,6 +180,8 @@ def mount_skills(engine, storage: Path, workspace: Path, snapshot: dict):
                 raise GenerationError('技能 metadata 必须为对象。')
             required = metadata.get('required_references',
                 ['references/campaign-style.md'] if item['name'] == 'premium-product-image-workflow' else [])
+            required = [*required, *snapshot.get('required_resources', {}).get(item['skill_id'], [])] if isinstance(required, list) else required
+            if isinstance(required, list): required = list(dict.fromkeys(required))
             if not isinstance(required, list) or len(required) > 8 or any(not isinstance(value, str) for value in required):
                 raise GenerationError('技能 required_references 必须为最多 8 个相对文档路径。')
             required_context = []

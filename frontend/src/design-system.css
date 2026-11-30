@@ -28,6 +28,16 @@ button { transition: background .18s, border-color .18s, box-shadow .18s; }
 :is(button, a, input, select, textarea, summary):focus-visible { outline: 3px solid #559475; outline-offset: 3px; }
 ::selection { background: #d3e7d7; color: #193d2e; }
 input[type=checkbox], input[type=radio] { accent-color: var(--primary); }
+.inline-revision-form .revision-material-option, .revision-form .revision-material-option { display:flex; flex-direction:row; align-items:center; gap:8px; cursor:pointer; }
+.revision-material-option input[type=checkbox] { width:17px; height:17px; margin:0; flex:0 0 17px; }
+.revision-skill-picker { display:grid; gap:10px; padding:16px; margin:12px 0; border:1px solid #d9e1d7; border-radius:10px; background:#f7f9f3; min-width:0; }
+.revision-skill-heading { display:flex; align-items:center; justify-content:space-between; gap:12px; }
+.revision-skill-heading > span { color:var(--primary); font-size:11px; background:#e7eddf; border-radius:20px; padding:3px 9px; }
+.revision-skill-catalog { display:grid; gap:8px; max-height:260px; overflow-y:auto; }
+.revision-skill-picker .revision-skill-option { display:flex; flex-direction:row; align-items:flex-start; gap:9px; padding:10px; border:1px solid #dfe6d8; border-radius:7px; background:white; cursor:pointer; }
+.revision-skill-option input[type=checkbox] { width:17px; height:17px; margin:2px 0 0; flex:0 0 17px; }
+.revision-skill-option > span { display:grid; gap:3px; min-width:0; overflow-wrap:anywhere; }
+.revision-skill-option small { font-weight:400; }
 .skip-link { position: fixed; top: -100px; left: 24px; z-index: 200; padding: 12px 20px; background: var(--primary); color: white; border-radius: 8px; }
 .skip-link:focus { top: 12px; }
 .skip-link:not(:focus) { clip-path: inset(50%); width: 1px; height: 1px; overflow: hidden; }
@@ -572,3 +582,14 @@ a.creation-flow-step:hover, button.creation-flow-step:not(:disabled):hover { bac
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { scroll-behavior: auto !important; transition-duration: .01ms !important; animation-duration: .01ms !important; animation-iteration-count: 1 !important; }
 }
+
+.production-card-panel { margin-top: 24px; padding: 22px; border: 1px solid #d6e1d0; border-radius: 14px; background: #f7f9f3; }
+.production-card-panel header small { color: #617b55; letter-spacing: .14em; font-size: 10px; }
+.production-card-panel h4 { margin: 8px 0; color: #345c40; }
+.production-card-panel header p, .production-card-legacy { color: #6f7d68; font-size: 12px; line-height: 1.8; }
+.production-card-panel dd, .production-reference-roles p { white-space: pre-wrap; overflow-wrap: anywhere; }
+.production-reference-roles { margin-top: 18px; padding-top: 12px; border-top: 1px solid #dce5d5; }
+.production-reference-roles > div { margin-top: 12px; }
+.production-reference-roles strong { overflow-wrap: anywhere; }
+.production-card-panel textarea { min-height: 110px; }
+@media (max-width:650px) { .production-card-panel { padding: 16px; } }

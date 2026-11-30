@@ -9,7 +9,14 @@ import httpx
 from dotenv import dotenv_values
 
 ENDPOINT = 'https://mcp.sellersprite.com/v2/mcp'
-ALLOWED_TOOLS = frozenset(('asin.detail', 'asin.content.list', 'asin.review.list'))
+# Keep stored reports and frontend tool identifiers stable; only translate at
+# the RPC boundary to the names advertised by SellerSprite's tools/list.
+RPC_TOOL_NAMES = {
+    'asin.detail': 'asin_detail',
+    'asin.content.list': 'asin_content_list',
+    'asin.review.list': 'asin_review_list',
+}
+ALLOWED_TOOLS = frozenset(RPC_TOOL_NAMES)
 MAX_RESPONSE_BYTES = 6 * 1024 * 1024
 
 
@@ -21,6 +28,10 @@ class ResearchError(Exception):
 
 
 def shared_key():
+    from app.shared_credentials import stored_key
+    managed = stored_key('sellersprite')
+    if managed is not None:
+        return managed
     # Production uses its protected deployment environment; development uses backend/.env.
     path = Path(os.environ.get('SKILL_FORGE_DEPLOYMENT_ENV') or Path(__file__).resolve().parents[1] / '.env')
     return os.environ.get('SELLERSPRITE_MCP_SECRET_KEY') or dotenv_values(path).get('SELLERSPRITE_MCP_SECRET_KEY') or ''
@@ -96,11 +107,6 @@ class SellerSpriteClient(AbstractContextManager):
             if not business:
                 error.uncertain = False
             raise
-        except ResearchError as error:
-            error.diagnostic = {'phase': phase, 'http_status': status, 'elapsed_seconds': round(time.monotonic() - started, 2), **error.diagnostic}
-            if not business:
-                error.uncertain = False
-            raise
         except (httpx.ConnectTimeout, httpx.ConnectError) as error:
             raise ResearchError('无法连接卖家精灵 MCP，请检查服务器网络、代理和证书；尚未提交本次业务查询。',
                                 diagnostic={'phase': phase, 'error_type': type(error).__name__, 'http_status': status}) from None
@@ -118,9 +124,29 @@ class SellerSpriteClient(AbstractContextManager):
             raise ResearchError('卖家精灵响应未匹配本次请求，未自动重发。', uncertain=business)
         if value.get('error'):
             # Do not reflect provider bodies, URLs or credentials into project records.
-            error_text = str(value['error']).lower()
+            rpc_error = value['error']
+            code = rpc_error.get('code') if isinstance(rpc_error, dict) else None
+            code = code if type(code) is int else None
+            error_text = str(rpc_error).lower()
             auth = any(term in error_text for term in ('401', '403', 'unauthorized', 'forbidden', 'permission', '鉴权', '权限'))
-            raise ResearchError('卖家精灵 MCP 返回错误，请检查账号权限和查询条件。', auth=auth)
+            if auth:
+                message = '卖家精灵鉴权或权限被拒绝，请联系管理员检查公共密钥和账号权限。'
+            elif any(term in error_text for term in ('unknown tool', 'tool not found', 'no such tool', '工具不存在', '未找到工具')) or code == -32601:
+                message = '卖家精灵 MCP 工具名称不匹配，请联系管理员更新接口适配。'
+            elif code == -32602:
+                message = '卖家精灵 MCP 查询参数不符合接口要求，请检查站点、ASIN 和接口适配。'
+            elif any(term in error_text for term in ('quota', 'insufficient', '余额不足', '额度不足', '配额')):
+                message = '卖家精灵账号额度不足或受配额限制，请检查服务商额度。'
+            else:
+                message = '卖家精灵 MCP 服务返回错误；未自动重发，请联系管理员查看错误类型。'
+            diagnostic = {'phase': phase, 'http_status': status, 'rpc_code': code,
+                          'elapsed_seconds': round(time.monotonic() - started, 2)}
+            tool = payload.get('params', {}).get('name')
+            if tool in RPC_TOOL_NAMES.values():
+                diagnostic['tool'] = tool
+            raise ResearchError(message, auth=auth,
+                                uncertain=business and not auth and code not in (-32600, -32601, -32602),
+                                diagnostic=diagnostic)
         return value.get('result', {})
 
     def __enter__(self):
@@ -140,7 +166,7 @@ class SellerSpriteClient(AbstractContextManager):
             raise ResearchError('此调研工具未启用。')
         self.sequence += 1
         result = self._post({'jsonrpc': '2.0', 'id': self.sequence, 'method': 'tools/call',
-                             'params': {'name': name, 'arguments': arguments}})
+                             'params': {'name': RPC_TOOL_NAMES.get(name, name), 'arguments': arguments}})
         if result.get('isError'):
             error_text = str(result.get('content', '')).lower()
             auth = any(term in error_text for term in ('401', '403', 'unauthorized', 'forbidden', 'permission', '鉴权', '权限'))

@@ -10,6 +10,7 @@ from app.image_provider import GenerationError
 from app.standard_image_executor import execute_cli
 from app.skill_image_workflow import prepare, review, identity_reference
 from app.image_scheduler import GLOBAL_IMAGE_LIMIT, eligible_image_jobs, lock_image_claims
+from app.admin_policy import MAX_WORKERS, QuotaExceeded, reserve_attempt
 
 
 class CancelledBeforeImage(Exception):
@@ -61,9 +62,10 @@ def process_standard_one(store, executor=execute_cli, preparer=None, reviewer=No
         if profile.get('reference_manifest'):
             reference = [reference] + [(directory / f'reference-{index}.png').read_bytes() for index in range(2, len(profile['reference_manifest']) + 1)]
         requirements = prompt
-        apply_skill = bool(profile.get('skill_workflow')) and not profile.get('prepared_by_agent')
-        apply_revision = bool(profile.get('revision_context')) and not profile.get('revision_prepared')
-        if not apply_revision and not apply_skill and not profile.get('prepared_by_agent'):
+        is_revision = bool(profile.get('revision_context'))
+        apply_skill = bool(profile.get('skill_workflow')) and not profile.get('prepared_by_agent') and not is_revision
+        apply_revision = is_revision and not profile.get('revision_prepared')
+        if not is_revision and not apply_skill and not profile.get('prepared_by_agent'):
             experience = profile.get('drawing_experience', {}).get('direct', [])
             if experience:
                 prompt += '\n\n人工确认的产品作图经验（仅适用本次用途，不是产品事实，本轮明确要求优先）：\n' + '\n'.join(item['guidance'] for item in experience)
@@ -93,6 +95,7 @@ def process_standard_one(store, executor=execute_cli, preparer=None, reviewer=No
                 active.image_calls += 1
         attempts = []
         for attempt in range(3):
+            reserve_attempt(store.engine, owner, 'image', identifier)
             try:
                 result = executor(directory, profile, key, prompt, reference)
                 attempts.append({'attempt': attempt + 1, 'status': 'succeeded', 'at': now()})
@@ -124,12 +127,14 @@ def process_standard_one(store, executor=execute_cli, preparer=None, reviewer=No
         if profile.get('skill_execution'):
             result['skill_execution'] = profile['skill_execution']
         status, message = 'succeeded', '原生图片和预览已保存，等待人工检查。'
-        if apply_skill or profile.get('review_model'):
+        if apply_skill or is_revision or profile.get('review_model'):
             # A failed review never erases an image that has already been paid for.
             result['skill_workflow'] = profile['skill_workflow']
             try:
                 review_reference = reference[0] if isinstance(reference, list) else reference
-                checked = (reviewer or review)(store, owner, directory, requirements, prompt, identity_reference(store, profile, review_reference),
+                checked = (reviewer or review)(store, owner, directory,
+                    profile.get('revision_context', {}).get('user_instruction', requirements), prompt,
+                    review_reference if profile.get('revision_context') else identity_reference(store, profile, review_reference),
                     **({'profile': profile} if profile.get('review_model') else {}))
                 if isinstance(reference, list): checked['compared_reference_count'] = 1
             except Exception:
@@ -138,6 +143,10 @@ def process_standard_one(store, executor=execute_cli, preparer=None, reviewer=No
             result['agent_review'] = {**checked, 'run_id': run_id, 'updated_at': now()}
             message = '图片已保存，' + {'passed': '自动质检通过。', 'rework': '质检发现需要修改的问题。',
                                        'uncertain': '待人工审核。'}[checked['status']]
+    except QuotaExceeded as error:
+        status, message = 'failed', str(error)
+        phase = 'quota'
+        result['attempts'] = attempts
     except CancelledBeforeImage:
         status, message = 'cancelled', '创作任务已取消，未调用图片接口。'
     except GenerationError as error:
@@ -207,7 +216,7 @@ class StandardWorker:
         self.store = store
         self.stop_event = Event()
         self.threads = [Thread(target=self.run, name=f'image-worker-{index + 1}', daemon=True)
-                        for index in range(GLOBAL_IMAGE_LIMIT)]
+                        for index in range(MAX_WORKERS)]
     def run(self):
         while not self.stop_event.is_set():
             try: worked = process_standard_one(self.store)

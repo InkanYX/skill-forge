@@ -17,6 +17,7 @@ from sqlalchemy.orm import Mapped, Session, mapped_column
 
 from app.database import Base
 from app.sellersprite import SellerSpriteClient, ResearchError, shared_key
+from app.admin_policy import QuotaExceeded, reserve_attempt
 
 MARKETS = ('US', 'UK', 'DE', 'FR', 'IT', 'ES', 'JP', 'CA', 'AU', 'MX', 'BR', 'IN', 'AE')
 TOOLS = {'search': 'category.search', 'overview': 'category.report.detail',
@@ -59,6 +60,10 @@ class MarketQuery(Base):
 
 
 def xiyou_key():
+    from app.shared_credentials import stored_key
+    managed = stored_key('xiyou')
+    if managed is not None:
+        return managed
     path = Path(os.environ.get('SKILL_FORGE_DEPLOYMENT_ENV') or Path(__file__).resolve().parents[1] / '.env')
     return os.environ.get('XIYOU_MCP_TOKEN') or dotenv_values(path).get('XIYOU_MCP_TOKEN') or ''
 
@@ -193,13 +198,16 @@ def process_market_one(engine, clients=None):
         claimed = session.execute(update(MarketQuery).where(MarketQuery.id == identifier, MarketQuery.status == 'queued').values(status='running', updated_at=now()))
         session.commit()
         if claimed.rowcount != 1: return True
-        provider, tool, arguments = row.provider, row.tool, json.loads(row.arguments)
+        provider, tool, arguments, owner = row.provider, row.tool, json.loads(row.arguments), row.owner_id
     try:
         client_type = (clients or {'sellersprite': MarketClient, 'xiyou': XiyouClient})[provider]
         with client_type() as client:
+            reserve_attempt(engine, owner, 'research', identifier)
             result = sanitize(client.call(tool, arguments))
         if not isinstance(result, dict): raise ResearchError('来源数据格式异常，请查看服务商状态后再决定是否刷新。', uncertain=True)
         status, error = 'succeeded', ''
+    except QuotaExceeded as exc:
+        result, status, error = {}, 'failed', str(exc)
     except ResearchError as exc:
         result, status, error = {}, 'unknown' if exc.uncertain else 'failed', exc.message
     except Exception:

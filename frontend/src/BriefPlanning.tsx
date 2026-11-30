@@ -16,15 +16,16 @@ export function BriefPlanningControls({mode,onMode,direction,onDirection,hasDraf
     </label>)}</div>
     {mode==='directed'&&<div className="brief-planning-direction"><label>本次内容策划方向<textarea rows={3} maxLength={2000} value={direction} onChange={event=>onDirection(event.target.value)} placeholder="例如：面向家庭庭院生活，重点展示聚会、遮阳和使用便利。"/></label>
       <div className="brief-direction-presets">{['庭院生活','结构细节','使用便利'].map(value=><button key={value} type="button" onClick={()=>onDirection(value)}>{value}</button>)}</div></div>}
-    <p>会对照本人同产品最近的图需。真实功能可以复用，主图与必要内容保留。结果另存为待确认图需版本，历史方案和图片保留。</p>
+    <p>本方案独立策划，不读取或对照其他图需。仅“优化当前方案”继承当前草稿；模板和案例需主动选择。结果另存为待确认版本。</p>
   </fieldset>;
 }
 
 export function BriefPlanningReview({report}:{report?:BriefPlanningReport|null}){
   if(!report)return null;
-  return <section className="brief-planning-review" aria-label="本轮内容策划对照"><header><strong>{report.label}</strong><small>已对照 {report.history_count} 份历史图需</small></header>
+  if(report.isolated)return <section className="brief-planning-review" aria-label="本轮独立策划"><header><strong>{report.label}</strong><small>独立方案</small></header>{report.direction&&<p>本轮方向：{report.direction}</p>}<p>本轮未读取或对照其他图需。{report.mode==='optimize'?'仅继承当前方案草稿。':'依据产品资料与本轮要求独立规划。'}</p></section>;
+  return <section className="brief-planning-review" aria-label="历史策划记录"><header><strong>{report.label}</strong><small>历史版本 · 当时对照 {report.history_count} 份图需</small></header>
     {report.direction&&<p>本轮方向：{report.direction}</p>}{report.summary&&<p className="workflow-preserve-lines">{report.summary}</p>}
-    {!report.history_count&&<p>暂无同产品历史图需可供对照，本轮将作为后续策划的参考。</p>}
+    {!report.history_count&&<p>此历史版本未保存对照记录；新一轮策划使用方案隔离规则。</p>}
     {report.warnings.length>0&&<div className="feedback feedback-warning" role="status"><strong>部分内容仍可能重复</strong>{report.warnings.slice(0,3).map((warning,index)=><p key={index}>{warning}</p>)}<p>可补充受众、重点卖点或新的策划方向，再重新策划。</p></div>}
     {!!report.protected_slots.length&&<small>第 {report.protected_slots.join('、')} 张为商品主图，保留其展示职责，不计入重复提醒。</small>}
     {!!report.comparisons.length&&<details><summary>查看内容与图位对照</summary>{report.comparisons.map(item=><p key={item.document_id}>「{item.project_title}」图需第 {item.version} 版：{item.compared_slots} 个可对照图位，{item.same_slots.length} 个主题与位置较相似，{item.reused_theme_count} 个主题与历史相似。</p>)}<small>{report.method}</small></details>}

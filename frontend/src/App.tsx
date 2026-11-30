@@ -1,5 +1,6 @@
 import AuthGate, { useAuth } from './AuthGate';
 import MemberManagement from './MemberManagement';
+import AdminCenter from './AdminCenter';
 import ModelSettingsPage from './ModelSettingsPage';
 import { useEffect, useRef, useState } from 'react';
 import ImageCreation from './ImageCreation';
@@ -29,15 +30,17 @@ const pages = [
   { id: 'team', href: '#/team', title: '团队共享' },
   { id: 'skills', href: '#/skills', title: '技能库' },
   { id: 'members', href: '#/members', title: '成员管理' },
+  { id: 'admin', href: '#/admin', title: '管理中心' },
   { id: 'settings', href: '#/settings', title: '个人模型配置' },
 ] as const;
 const navigationGroups = [
   { title: '创作空间', ids: ['workspace', 'products', 'planning', 'studio', 'library'] },
   { title: '市场研究', ids: ['market'] },
   { title: '团队与积累', ids: ['showcases', 'learning', 'team', 'skills'] },
-  { title: '设置', ids: ['settings', 'members'] },
+  { title: '设置', ids: ['settings', 'members', 'admin'] },
 ];
 const navigationIcons: Record<string, string> = {
+  admin: 'M12 3 3 7v5c0 5 9 9 9 9s9-4 9-9V7l-9-4ZM8 12l3 3 5-6',
   market: 'M3 3v18h18M7 15l4-5 4 3 5-8M16 5h4v4',
   workspace: 'M3 10 12 3l9 7v10a1 1 0 0 1-1 1h-5v-7H9v7H4a1 1 0 0 1-1-1Z',
   products: 'M12 3 3 8l9 5 9-5-9-5Zm-9 5v9l9 5 9-5V8M12 13v9M7.5 5.5l9 5',
@@ -74,6 +77,7 @@ function currentPage() {
   const hash = currentRoute().split('?')[0];
   if (hash === '#/market') return 'market';
   if (hash === '#/members') return 'members';
+  if (hash === '#/admin') return 'admin';
   if (hash === '#/planning') return 'planning';
   if (hash === '#/products') return 'products';
   if (hash === '#/library') return 'library';
@@ -127,7 +131,7 @@ function WorkspaceApp() {
         </a>
         <button id="navigation-toggle" className="navigation-toggle" type="button" aria-label={menuOpen ? '收起导航' : '展开导航'} aria-expanded={menuOpen} aria-controls="workspace-navigation" onClick={() => setMenuOpen(open => !open)}><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" aria-hidden="true"><path d={menuOpen ? 'm6 6 12 12M6 18 18 6' : 'M4 6h16M4 12h16M4 18h16'} /></svg></button>
         </div>
-        <nav id="workspace-navigation" aria-label="工作空间导航">{navigationGroups.map(group => <div className="navigation-group" key={group.title}><div className="navigation-label">{group.title}</div>{pages.filter(item => group.ids.includes(item.id) && (item.id !== 'members' || user.role === 'admin')).map(item => { const active = page === item.id || (page === 'edit' && item.id === 'studio'); return <a key={item.id} className={`nav-link ${active ? 'nav-active' : ''}`} aria-current={active ? 'page' : undefined} href={item.href} onClick={() => setMenuOpen(false)}><NavigationIcon name={item.id} /><span>{item.title}</span>{active && <span className="nav-active-dot" />}</a>; })}</div>)}</nav>
+        <nav id="workspace-navigation" aria-label="工作空间导航">{navigationGroups.map(group => <div className="navigation-group" key={group.title}><div className="navigation-label">{group.title}</div>{pages.filter(item => group.ids.includes(item.id) && (!['members','admin'].includes(item.id) || user.role === 'admin')).map(item => { const active = page === item.id || (page === 'edit' && item.id === 'studio'); return <a key={item.id} className={`nav-link ${active ? 'nav-active' : ''}`} aria-current={active ? 'page' : undefined} href={item.href} onClick={() => setMenuOpen(false)}><NavigationIcon name={item.id} /><span>{item.title}</span>{active && <span className="nav-active-dot" />}</a>; })}</div>)}</nav>
         <div className="sidebar-note"><span className="note-label">MAKE SOMETHING GREAT</span><p>让每一次创作，<br />成为下一次的灵感。</p><a href="#/team">探索团队作品 <span aria-hidden="true">↗</span></a></div>
       </aside>
 
@@ -136,6 +140,7 @@ function WorkspaceApp() {
         <main id="workspace" tabIndex={-1}>
           {page === 'market' && <MarketInsights />}
           {page === 'members' && <MemberManagement />}
+          {page === 'admin' && (user.role === 'admin' ? <AdminCenter /> : <p role="alert">仅管理员可以访问管理中心。</p>)}
           {page === 'studio' && <CreationSkillProvider><ImageCreation route={route} /></CreationSkillProvider>}
           {page === 'settings' && <ModelSettingsPage />}
           {page === 'planning' && <CreationSkillProvider key={route}><PlanningPage route={route} /></CreationSkillProvider>}
@@ -144,7 +149,7 @@ function WorkspaceApp() {
           {page === 'showcases' && <WorkflowCases key={route} route={route} />}
           {page === 'learning' && <ExperienceLibrary />}
           {page === 'team' && <TeamSharing key={route} route={route} />}
-          {page === 'edit' && <CreationSkillProvider key={route}><ImageRevision /></CreationSkillProvider>}
+          {page === 'edit' && <ImageRevision key={route}/>}
           {page === 'skills' && <SkillLibrary />}
           {page === 'workspace' && <Workspace />}
           <footer className="page-footer">Skill Forge · 图片制作与经验复用<span>制作规范 / 图片创作 / 团队经验</span></footer>

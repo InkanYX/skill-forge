@@ -115,7 +115,7 @@ def create_job(engine, directory, config_id, model_name, prompt, size, request_i
     return create_jobs(engine, directory, config_id, model_name, prompt, size, request_id, reference, 1)[0]
 
 
-def create_jobs(engine, directory, config_id, model_name, prompt, size, request_id, reference, count, template_request=None, product_request=None, source_job_id=None, image_set=None, standard_config=None, owner_id=None, references=None):
+def create_jobs(engine, directory, config_id, model_name, prompt, size, request_id, reference, count, template_request=None, product_request=None, source_job_id=None, image_set=None, standard_config=None, owner_id=None, references=None, read_uploaded_materials=False, use_revision_skill=True):
     if not 1 <= count <= 16:
         raise HTTPException(422, "每次请选择 1 至 16 张图片。")
     try:
@@ -135,6 +135,16 @@ def create_jobs(engine, directory, config_id, model_name, prompt, size, request_
         except GenerationError as error: raise HTTPException(422, error.message) from None
         if len(references) > 8: raise HTTPException(422, '每张图片最多使用 8 张参考图。')
     inputs = [config_id, model_name, prompt, size, hashlib.sha256(reference).hexdigest() if reference else None]
+    if not use_revision_skill:
+        if not source_job_id:
+            raise HTTPException(422, '关闭 Skill 选项仅用于已有图片修改。')
+        if standard_config and standard_config.get('skill_choice'):
+            raise HTTPException(422, '关闭 Skill 时不能同时指定技能。')
+        inputs.append({'use_revision_skill': False})
+    if read_uploaded_materials:
+        if not source_job_id:
+            raise HTTPException(422, '读取上传资料选项仅用于已有图片修改。')
+        inputs.append({'read_uploaded_materials': True})
     if references: inputs.append([hashlib.sha256(value).hexdigest() for value in references])
     if count > 1:
         inputs.append(count)
@@ -287,9 +297,7 @@ def create_jobs(engine, directory, config_id, model_name, prompt, size, request_
                 creation_context = {'original_goal': creation.goal, 'history': history_context(session, creation)}
             if reference is not None:
                 from app.agent_runtime import run_dir
-                original_id = json.loads(source.execution_profile or '{}').get('identity_reference_job_id') if source else None
-                original_path = artifact(directory, original_id, 'reference.png') if original_id else None
-                original = original_path.read_bytes() if original_path and original_path.is_file() else reference
+                original = reference
                 stored_reference = run_dir(directory, creation.id) / 'reference.png'
                 stored_reference.parent.mkdir(parents=True, exist_ok=True)
                 stored_reference.write_bytes(original)
@@ -333,19 +341,12 @@ def create_jobs(engine, directory, config_id, model_name, prompt, size, request_
                             profile[field] = source_profile[field]
                     if not profile.get('shot_role') and source_profile.get('skill_workflow', {}).get('purpose') == 'main-image':
                         profile['shot_role'] = 'main-image'
-                    confirmed = dict(source_profile.get('revision_context', {}).get('confirmed_documents', {}))
-                    if source_profile.get('source_documents'):
-                        from app.database import CreationDocument
-                        for stage, doc_id in source_profile['source_documents'].items():
-                            doc = session.get(CreationDocument, doc_id)
-                            if doc and doc.project_id == source_profile.get('creation_project_id') and doc.confirmed_at:
-                                content = json.loads(doc.content)
-                                if stage == 'analysis': confirmed[stage] = content
-                                if stage == 'brief': confirmed['shot'] = next((shot for shot in content.get('shots', []) if shot['name'] == source.shot_name), {})
+                    from app.revision_materials import revision_product_card
                     profile['revision_context'] = {'source_job_id':source.id, 'user_instruction':edit_instruction,
-                        'source_prompt':source.prompt, 'product_snapshot':product_snapshot,
-                        'confirmed_documents':confirmed, 'shot_role':profile.get('shot_role', ''),
-                        'image_type':profile.get('image_type', '')}
+                        'product_card':revision_product_card(session, source),
+                        'read_uploaded_materials':bool(read_uploaded_materials),
+                        'use_revision_skill':bool(use_revision_skill),
+                        'skill_mode':'disabled' if not use_revision_skill else 'manual' if standard_config.get('skill_choice') else 'inherit'}
                     profile['revision_prepared'] = False
                 row.execution_profile = json.dumps(profile, ensure_ascii=False)
             if reference:
@@ -362,7 +363,7 @@ def create_jobs(engine, directory, config_id, model_name, prompt, size, request_
             row.edit_instruction = edit_instruction
             row.set_id, row.set_name = set_meta['set_id'], set_meta['set_name']
             row.shot_name, row.shot_index = plan['shot_name'], plan['shot_index']
-            if standard_config and not standard_config.get('prepared_by_agent'):
+            if standard_config and not standard_config.get('prepared_by_agent') and not source:
                 from app.product_experience import job_product, matching_experience
                 from app.database import CreationProject, CreativeCase
                 profile = json.loads(row.execution_profile)
@@ -390,6 +391,7 @@ def create_jobs(engine, directory, config_id, model_name, prompt, size, request_
 
 
 def process_one(engine, directory: Path, provider=generate_image) -> bool:
+    from app.admin_policy import reserve_attempt, QuotaExceeded
     # A timed-out lease is never put back on the paid-request queue.
     from app.image_scheduler import eligible_image_jobs, lock_image_claims
     with Session(engine) as session, session.begin():
@@ -413,6 +415,7 @@ def process_one(engine, directory: Path, provider=generate_image) -> bool:
         except Exception:
             raise GenerationError("密钥无法解密，未调用服务商；请检查本机加密文件。") from None
         reference = artifact(directory, identifier, "reference.png").read_bytes() if values["mode"] == "edit" else None
+        reserve_attempt(engine, values['owner_id'], 'image', identifier)
         content = provider(values["base_url"], key, values["model_name"], values["prompt"], values["size"], reference)
         path = artifact(directory, identifier, "result.png")
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -420,6 +423,8 @@ def process_one(engine, directory: Path, provider=generate_image) -> bool:
         temporary.write_bytes(content)
         os.replace(temporary, path)
         state, message = "succeeded", "图片已生成并保存到本机"
+    except QuotaExceeded as error:
+        state, message = 'failed', str(error)
     except GenerationError as error:
         state, message = ("unknown" if error.uncertain else "failed"), error.message
         diagnostic = error.diagnostic
@@ -601,7 +606,7 @@ def build_image_router(engine, directory: Path, image_configs=None):
         return create_jobs(engine, directory, str(config_id), model_name, prompt, size, str(request_id), content, 1, standard_config=standard_profile(request, config_id, skill))[0]
 
     @router.post("/batch", response_model=list[JobView], status_code=202)
-    def submit_batch(request: Request, config_id: Annotated[UUID, Form()], request_id: Annotated[UUID, Form()], prompt: Annotated[str, Form(max_length=8000)] = "", count: Annotated[int, Form(ge=1, le=16)] = 1, size: Annotated[ImageSize, Form()] = "default", reference: Annotated[UploadFile | None, File()] = None, template: Annotated[str, Form(max_length=240000)] = "", product: Annotated[str, Form(max_length=2000)] = "", source_job_id: Annotated[UUID | None, Form()] = None, model_name: Annotated[str, Form(max_length=200)] = "", skill: Annotated[str, Form(max_length=2000)] = "", experience_product_id: Annotated[UUID | None, Form()] = None):
+    def submit_batch(request: Request, config_id: Annotated[UUID, Form()], request_id: Annotated[UUID, Form()], prompt: Annotated[str, Form(max_length=8000)] = "", count: Annotated[int, Form(ge=1, le=16)] = 1, size: Annotated[ImageSize, Form()] = "default", reference: Annotated[UploadFile | None, File()] = None, template: Annotated[str, Form(max_length=240000)] = "", product: Annotated[str, Form(max_length=2000)] = "", source_job_id: Annotated[UUID | None, Form()] = None, model_name: Annotated[str, Form(max_length=200)] = "", skill: Annotated[str, Form(max_length=2000)] = "", experience_product_id: Annotated[UUID | None, Form()] = None, read_uploaded_materials: Annotated[bool, Form()] = False, use_revision_skill: Annotated[bool, Form()] = True):
         require_database()
         content = reference.file.read(MAX_IMAGE + 1) if reference else None
         # The requested model must belong to the saved provider configuration.
@@ -618,7 +623,7 @@ def build_image_router(engine, directory: Path, image_configs=None):
         if experience_product_id:
             if profile is None: raise HTTPException(422, "关联产品经验需要使用当前模型连接。")
             profile["experience_product_id"] = str(experience_product_id)
-        return create_jobs(engine, directory, str(config_id), model_name, prompt, size, str(request_id), content, count, template_request, product_request, str(source_job_id) if source_job_id else None, standard_config=profile)
+        return create_jobs(engine, directory, str(config_id), model_name, prompt, size, str(request_id), content, count, template_request, product_request, str(source_job_id) if source_job_id else None, standard_config=profile, read_uploaded_materials=read_uploaded_materials, use_revision_skill=use_revision_skill)
 
     @router.delete('/{job_id}')
     def delete_image(job_id: UUID):

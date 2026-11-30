@@ -4,8 +4,31 @@ import json
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from app.database import CreationMaterial, CreationProject, ImageJob
+from app.database import CreationDocument, CreationMaterial, CreationProject, ImageJob
 from app.image_provider import GenerationError
+
+
+def revision_product_card(session, source):
+    """Use the source's confirmed product facts, without opening any uploads."""
+    profile = json.loads(source.execution_profile or '{}')
+    previous = profile.get('revision_context', {})
+    if 'product_card' in previous:
+        return previous['product_card']
+    snapshot = json.loads(source.product_snapshot or '{}')
+    card = {key: snapshot[key] for key in ('sku', 'name', 'category', 'dimensions', 'color', 'facts', 'notes')
+            if snapshot.get(key)}
+    analysis = previous.get('confirmed_documents', {}).get('analysis', {})
+    doc_id = profile.get('source_documents', {}).get('analysis')
+    project_id = profile.get('creation_project_id')
+    if doc_id and project_id:
+        project = session.get(CreationProject, project_id)
+        doc = session.get(CreationDocument, doc_id)
+        if project and project.owner_id == source.owner_id and doc and doc.project_id == project_id and doc.stage == 'analysis' and doc.confirmed_at:
+            analysis = json.loads(doc.content)
+    for key in ('facts', 'selling_points'):
+        if analysis.get(key):
+            card[key] = analysis[key]
+    return card
 
 
 def revision_materials(engine, source_id):

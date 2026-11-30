@@ -5,6 +5,7 @@ import { listModelOptions, type ModelOption } from './modelConfigApi';
 import { readTaskResponse, taskLabels, type ImageRecord } from './imageTaskApi';
 import { startTaskPolling } from './taskPolling';
 import TaskCancel from './TaskCancel';
+import RevisionSkillPicker, { useRevisionSkillChoice } from './RevisionSkillPicker';
 
 interface History { items: ImageRecord[]; has_more: boolean }
 export default function InlineImageRevision({source, open, onClose, onDisplay, reload, canEdit = true}: {
@@ -14,13 +15,16 @@ export default function InlineImageRevision({source, open, onClose, onDisplay, r
   const [history,setHistory]=useState<History>(); const [selectedId,setSelectedId]=useState('');
   const [models,setModels]=useState<ModelOption[]>([]); const [modelId,setModelId]=useState('');
   const [instruction,setInstruction]=useState(''); const [busy,setBusy]=useState(false);
+  const [readUploadedMaterials,setReadUploadedMaterials]=useState(false);
   const [uncertain,setUncertain]=useState(false); const [error,setError]=useState('');
   const selected=history?.items.find(item=>item.id===selectedId)||source;
+  const revisionSkill=useRevisionSkillChoice(selected.id,open);
   const model=models.find(item=>item.id===modelId);
   const request=useRef<{id:string;body:FormData}|undefined>(undefined);
   const poller=useRef<ReturnType<typeof startTaskPolling<History>>|null>(null);
   const chosen=useRef(''); const notify=useRef(onDisplay); notify.current=onDisplay;
   const busyRef=useRef(false);
+  useEffect(()=>{setReadUploadedMaterials(false);},[selected.id]);
   useEffect(()=>{
     const current=startTaskPolling<History>({
       load:async signal=>readTaskResponse(await apiFetch(`/api/image-jobs/${source.id}/revisions`,{signal,cache:'no-store'})),
@@ -54,8 +58,8 @@ export default function InlineImageRevision({source, open, onClose, onDisplay, r
       if(!request.current){
         const body=new FormData();const id=createRequestId();
         for(const [key,value] of Object.entries({request_id:id,config_id:model!.config_id,model_name:model!.model_name,
-          source_job_id:selected.id,prompt:instruction.trim(),size:selected.size,count:'1'}))body.set(key,value);
-        // Omit skill overrides so the backend inherits the source's frozen skill and evidence.
+          source_job_id:selected.id,prompt:instruction.trim(),size:selected.size,count:'1',read_uploaded_materials:String(readUploadedMaterials)}))body.set(key,value);
+        revisionSkill.append(body);
         request.current={id,body};
       }
       const response=await apiFetch('/api/image-jobs/batch',{method:'POST',body:request.current.body,signal:AbortSignal.timeout(30000)});
@@ -82,14 +86,17 @@ export default function InlineImageRevision({source, open, onClose, onDisplay, r
     {error&&<p className="feedback feedback-error" role="alert">{error} <button type="button" className="button-secondary" onClick={()=>void poller.current?.refresh()}>刷新修改记录</button></p>}
     {open&&canEdit&&<form onSubmit={submit} className="inline-revision-form">
       <div className="section-heading"><strong>修改这张图</strong><button type="button" className="button-secondary" disabled={busy||uncertain} onClick={onClose}>收起修改</button></div>
-      <p>沿用所选图片的产品资料、Skill 和尺寸。先理解要求、核对原图及资料，再整理提示词修改。</p>
+      <p>根据当前图片、产品信息卡和本次要求分析后修改，以本次要求为主。</p>
       <fieldset disabled={busy||uncertain}>
         <label>生图模型<select required value={modelId} onChange={event=>setModelId(event.target.value)}><option value="">选择已配置模型</option>{models.map(item=><option key={item.id} value={item.id}>{item.model_name}</option>)}</select></label>
         <label>本次修改要求<textarea autoFocus required maxLength={8000} rows={4} value={instruction} onChange={event=>setInstruction(event.target.value)} placeholder="描述哪里有误、需要如何调整，以及需要保留的内容。"/></label>
+        <RevisionSkillPicker choice={revisionSkill} inherited={selected.execution_profile?.skill_workflow?.primary}/>
+        <label className="revision-material-option"><input type="checkbox" checked={readUploadedMaterials} onChange={event=>setReadUploadedMaterials(event.target.checked)}/>读取已上传的产品资料</label>
+        <small>默认不读取。勾选后可按需查看说明书、规格书和产品图片，可能增加分析时间与模型用量。</small>
       </fieldset>
       {model&&!model.has_api_key&&<p className="feedback feedback-warning">请先在模型配置中填写 API Key。</p>}
       {selected.status!=='succeeded'&&<p>当前选择的修改尚未成功，可切回原图或已完成的修改继续编辑；失败任务可使用上方重试入口。</p>}
-      <button type="submit" className="button-primary" disabled={busy||(!uncertain&&(!model?.has_api_key||!instruction.trim()||selected.status!=='succeeded'||!!pending))}>{busy?'正在提交…':uncertain?'重发同一次修改':'分析并修改这张图'}</button>
+      <button type="submit" className="button-primary" disabled={busy||(!uncertain&&(!revisionSkill.ready||!model?.has_api_key||!instruction.trim()||selected.status!=='succeeded'||!!pending))}>{busy?'正在提交…':uncertain?'重发同一次修改':'分析并修改这张图'}</button>
       <small>原图和历次修改保留；修改结果在此卡片查看，模型调用会消耗相应额度。</small>
     </form>}
   </section>;

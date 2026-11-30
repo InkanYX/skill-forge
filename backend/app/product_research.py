@@ -8,6 +8,7 @@ from uuid import UUID, uuid4
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 from sqlalchemy.orm import Session
+from sqlalchemy import select
 
 from app.database import CreationExecution
 from app.image_jobs import now
@@ -205,9 +206,18 @@ def collect_research(store, execution_id, project_id, config, refresh=False, cli
                     label = '商品资料' if name == 'asin.detail' else '五点描述' if name == 'asin.content.list' else '差评与使用痛点' if identifier.endswith('critical') else '好评与认可点'
                     _progress(store, execution_id, report, f'{args.get("asin", "")} · {label}')
                     try:
+                        from app.admin_policy import reserve_attempt, QuotaExceeded
+                        from app.database import CreationProject
+                        with Session(store.engine) as quota_session:
+                            quota_owner = quota_session.scalar(select(CreationProject.owner_id).where(CreationProject.id == project_id))
+                        reserve_attempt(store.engine, quota_owner, 'research', execution_id)
                         queries_started = True
                         step['data'] = _safe_data(client.call(name, args))
                         step['status'], step['collected_at'] = 'succeeded', now()
+                    except QuotaExceeded as error:
+                        step['status'], step['error'] = 'failed', str(error)
+                        report['warnings'].append(str(error))
+                        break
                     except ResearchError as error:
                         step['status'] = 'unknown' if error.uncertain else 'failed'
                         step['error'] = error.message

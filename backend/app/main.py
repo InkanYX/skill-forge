@@ -19,6 +19,7 @@ from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 from sqlalchemy.exc import SQLAlchemyError
+from sqlalchemy import inspect as inspect_database
 from app.database import DatabaseConfigStore, database_url, data_directory, make_engine, storage_status
 
 from app.model_configs import FileConfigStore, build_router, probe_models, probe_connection
@@ -37,6 +38,8 @@ from app.team_sharing import build_team_router
 from app.batch_trash import build_batch_trash_router
 from app.plan_trash import build_plan_trash_router
 from app.market_insights import build_market_router, MarketWorker
+from app.admin_center import build_admin_router
+from app.shared_credentials import configure as configure_shared_credentials
 
 VERSION = "0.1.0"
 
@@ -68,7 +71,13 @@ def create_app(data_dir: Path | None = None, probe=probe_models, db_url: str | N
         worker = StandardWorker(image_store) if standard_enabled and engine and start_image_worker else None
         agent_worker = AgentWorker(engine, directory, image_store) if standard_enabled and engine and start_image_worker else None
         creation_worker = CreationWorker(image_store) if standard_enabled and engine and start_image_worker else None
-        market_worker = MarketWorker(engine) if engine and start_image_worker else None
+        market_worker = None
+        if engine and start_image_worker:
+            try:
+                if inspect_database(engine).has_table('market_queries'):
+                    market_worker = MarketWorker(engine)
+            except SQLAlchemyError:
+                pass  # Health and schema diagnostics remain available before database setup.
         if worker: worker.start()
         if agent_worker: agent_worker.start()
         if creation_worker: creation_worker.start()
@@ -144,6 +153,7 @@ def create_app(data_dir: Path | None = None, probe=probe_models, db_url: str | N
     # Explicit data_dir keeps file-based tests isolated from a developer's .env.
     url = db_url or (database_url() if data_dir is None else None)
     engine = make_engine(url) if url else None
+    configure_shared_credentials(engine, directory)
     store = DatabaseConfigStore(directory, engine) if engine else FileConfigStore(directory)
     application.include_router(build_router(store, probe, connection_probe))
     image_store = ImageConfigStore(engine, directory)
@@ -152,6 +162,7 @@ def create_app(data_dir: Path | None = None, probe=probe_models, db_url: str | N
     auth_service = AuthService(engine,image_store)
     application.state.auth_service = auth_service
     application.include_router(build_auth_router(auth_service))
+    application.include_router(build_admin_router(engine, directory))
     application.include_router(build_image_config_router(image_store))
     application.include_router(build_image_router(engine, directory, image_store if standard_enabled else None))
     application.include_router(build_export_router(engine, directory))

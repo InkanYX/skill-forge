@@ -13,6 +13,7 @@ from app.database import CreativeCase, CreationProject, ImageJob, ProductImageEx
 from app.image_jobs import now
 from app.learning_feedback import read_learning, LearningSettings
 from app.team_libraries import experience_rows, author, evidence_current
+from app.admin_policy import visible_content
 
 
 def job_product(session, job):
@@ -122,7 +123,8 @@ def matching_experience(session, product_id, context, owner_id=None, include_exc
     context = {**context, 'style': str(context.get('style',''))+' '+str((context.get('visual_style_snapshot') or {}).get('name',''))}
     values = []
     for row in session.scalars(select(ProductImageExperience).where(
-            ProductImageExperience.status == 'active')
+            ProductImageExperience.status == 'active',
+            visible_content('experience', ProductImageExperience.id))
             .order_by(ProductImageExperience.created_at, ProductImageExperience.id)):
         data = json.loads(row.content)
         scope = data.get('reuse_scope','product')

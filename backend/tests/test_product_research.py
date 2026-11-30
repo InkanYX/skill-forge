@@ -66,13 +66,68 @@ def test_mcp_header_auth_streamable_http_and_allowlist():
         assert request.headers['Mcp-Session-Id'] == 'test-session'
         if body['method'] == 'notifications/initialized':
             return httpx.Response(202)
-        assert body['params']['name'] == 'asin.review.list'
+        assert body['params']['name'] == 'asin_review_list'
         event = {'jsonrpc': '2.0', 'id': 1, 'result': {'content': [{'type': 'text', 'text': '{"data":{"reviews":[]}}'}]}}
         return httpx.Response(200, headers={'content-type': 'text/event-stream'}, text='event: message\ndata: ' + json.dumps(event) + '\n\n')
     with SellerSpriteClient(SECRET, transport=httpx.MockTransport(handler)) as client:
         assert client.call('asin.review.list', {'marketplace': 'US', 'asin': ASIN, 'limit': 10}) == {'data': {'reviews': []}}
         with pytest.raises(ResearchError, match='未启用'): client.call('external.call', {})
     assert len(requests) == 3
+
+
+@pytest.mark.parametrize(('internal_name', 'rpc_name'), [
+    ('asin.detail', 'asin_detail'),
+    ('asin.content.list', 'asin_content_list'),
+    ('asin.review.list', 'asin_review_list'),
+])
+def test_rpc_names_match_provider_while_report_identifiers_remain_compatible(internal_name, rpc_name):
+    calls = []
+    def handler(request):
+        body = json.loads(request.content)
+        if body['method'] == 'notifications/initialized':
+            return httpx.Response(202)
+        if body['method'] == 'initialize':
+            result = {'protocolVersion': '2025-03-26'}
+        else:
+            calls.append(body['params'])
+            if body['params']['name'] != rpc_name:
+                return httpx.Response(200, json={'id': body['id'], 'error': {
+                    'code': -32602, 'message': 'Unknown tool'}})
+            result = {'structuredContent': {'reviews': []}}
+        return httpx.Response(200, json={'id': body['id'], 'result': result})
+    with SellerSpriteClient(SECRET, transport=httpx.MockTransport(handler)) as client:
+        assert client.call(internal_name, {'marketplace': 'US'}) == {'reviews': []}
+    assert calls == [{'name': rpc_name, 'arguments': {'marketplace': 'US'}}]
+
+
+@pytest.mark.parametrize(('code', 'detail', 'message', 'auth', 'uncertain'), [
+    (-32602, 'Unknown tool', '工具名称不匹配', False, False),
+    (-32602, 'Invalid arguments', '查询参数不符合', False, False),
+    (-32000, 'Forbidden permission', '鉴权或权限被拒绝', True, False),
+    (-32000, 'Quota exhausted', '配额限制', False, True),
+    (-32603, 'Internal server error', '服务返回错误', False, True),
+])
+def test_rpc_errors_explain_failure_without_exposing_provider_secrets(code, detail, message, auth, uncertain):
+    queries = []
+    def handler(request):
+        body = json.loads(request.content)
+        if body['method'] == 'notifications/initialized':
+            return httpx.Response(202)
+        if body['method'] == 'initialize':
+            return httpx.Response(200, json={'id': 0, 'result': {'protocolVersion': '2025-03-26'}})
+        queries.append(body)
+        return httpx.Response(200, json={'id': body['id'], 'error': {
+            'code': code, 'message': detail + ' secret-key=' + SECRET}})
+    with SellerSpriteClient(SECRET, transport=httpx.MockTransport(handler)) as client:
+        with pytest.raises(ResearchError, match=message) as caught:
+            client.call('asin.review.list', {})
+    assert len(queries) == 1
+    error = caught.value
+    assert error.auth is auth and error.uncertain is uncertain
+    assert error.diagnostic['rpc_code'] == code
+    assert error.diagnostic['tool'] == 'asin_review_list'
+    assert error.diagnostic['phase'] == 'query'
+    assert SECRET not in str(error) + json.dumps(error.diagnostic)
 
 
 @pytest.mark.parametrize('sse', [False, True])

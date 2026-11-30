@@ -20,6 +20,7 @@ from app.database import (TeamProjectShare, CreationProject, CreationDocument, C
 from app.creation_materials import material_path
 from app.image_jobs import artifact, now
 from app.image_batches import visible_batches
+from app.admin_policy import visible_content
 
 STORAGE = WeakKeyDictionary()
 SETTINGS = ('goal','style','visual_style','image_count','market','language','audience','selected_selling_points','sku','learning')
@@ -105,7 +106,7 @@ def publish(session, storage, share, project):
             for note in session.scalars(select(CreativeCase).where(CreativeCase.job_id.in_([j.id for j in jobs])))]
         product_id=project.source_product_id or project.id
         experiences=[{'content':json.loads(e.content),'status':e.status} for e in session.scalars(
-            select(ProductImageExperience).where(ProductImageExperience.product_id==product_id,ProductImageExperience.status=='active'))]
+            select(ProductImageExperience).where(ProductImageExperience.product_id==product_id,ProductImageExperience.status=='active',visible_content('experience',ProductImageExperience.id)))]
         snapshot=clean({'format_version':1,'bundle':bundle,'project_revision':project.revision,
             'settings':{k:data.get(k) for k in SETTINGS},'kind':project.kind,'stage':data.get('stage','analysis'),
             'active':data.get('active',{}),'analysis_confirmed':bool(data.get('analysis_confirmed')),
@@ -188,7 +189,8 @@ def build_team_router(store):
     if store.engine is not None: STORAGE[store.engine]=store.directory
     router=APIRouter(prefix='/api/team-shares',tags=['team-sharing'])
     def load(session,identifier,owner,manage=False):
-        row=session.get(TeamProjectShare,str(identifier),with_for_update=manage)
+        query=select(TeamProjectShare).where(TeamProjectShare.id==str(identifier), visible_content('project', TeamProjectShare.id))
+        row=session.scalar(query.with_for_update() if manage else query)
         if not row or row.visibility=='deleted' or row.visibility!='team' and row.owner_id!=owner: raise HTTPException(404,'共享项目不存在。')
         if manage and row.owner_id!=owner: raise HTTPException(403,'只有作者可以管理共享版本。')
         return row
@@ -201,6 +203,7 @@ def build_team_router(store):
         with Session(store.engine) as session:
             query=select(TeamProjectShare).where(TeamProjectShare.owner_id==request.state.image_owner if mine else TeamProjectShare.visibility=='team')
             query=query.where(TeamProjectShare.visibility!='deleted')
+            query=query.where(visible_content('project', TeamProjectShare.id))
             if q.strip(): query=query.where(TeamProjectShare.title.icontains(q.strip(),autoescape=True))
             if author: query=query.where(TeamProjectShare.owner_id==author)
             if kind: query=query.where(TeamProjectShare.kind==kind)

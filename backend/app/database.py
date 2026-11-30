@@ -61,6 +61,48 @@ class OwnedRecord:
     owner_id: Mapped[str | None] = mapped_column(String(36), nullable=True, index=True)
 
 
+class AdminSetting(Base):
+    __tablename__ = 'admin_settings'
+    id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    content: Mapped[str] = mapped_column(Text)
+    revision: Mapped[int] = mapped_column(default=1)
+
+
+class AdminAudit(Base):
+    __tablename__ = 'admin_audit'
+    id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    actor_id: Mapped[str] = mapped_column(String(36))
+    action: Mapped[str] = mapped_column(String(64))
+    target: Mapped[str] = mapped_column(String(100))
+    detail: Mapped[str] = mapped_column(Text, default='{}')
+    created_at: Mapped[str] = mapped_column(String(40), index=True)
+
+
+class AdminUsage(Base):
+    __tablename__ = 'admin_usage'
+    id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    owner_id: Mapped[str] = mapped_column(String(64), index=True)
+    kind: Mapped[str] = mapped_column(String(16))
+    source_id: Mapped[str] = mapped_column(String(100))
+    day: Mapped[str] = mapped_column(String(10), index=True)
+    created_at: Mapped[str] = mapped_column(String(40))
+
+
+class AdminModeration(Base):
+    __tablename__ = 'admin_moderation'
+    id: Mapped[str] = mapped_column(String(100), primary_key=True)
+    hidden: Mapped[bool] = mapped_column(Boolean, default=False)
+    reason: Mapped[str] = mapped_column(String(300), default='')
+
+
+class AdminIntegration(Base):
+    __tablename__ = 'admin_integrations'
+    id: Mapped[str] = mapped_column(String(32), primary_key=True)
+    encrypted_key: Mapped[str] = mapped_column(Text)
+    enabled: Mapped[bool] = mapped_column(Boolean, default=True)
+    revision: Mapped[int] = mapped_column(default=1)
+
+
 class ModelConfiguration(OwnedRecord, Base):
     __tablename__ = "model_configurations"
     id: Mapped[str] = mapped_column(String(36), primary_key=True)

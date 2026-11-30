@@ -22,15 +22,18 @@ def lock_image_claims(session):
 
 
 def eligible_image_jobs(session, standard):
+    from app.admin_policy import policy
+    config = policy(session)
     running = dict(session.execute(select(ImageJob.owner_id, func.count())
                                   .where(ImageJob.status == 'running').group_by(ImageJob.owner_id)).all())
-    if sum(running.values()) >= GLOBAL_IMAGE_LIMIT:
+    if sum(running.values()) >= config['global_concurrency']:
         return None
     conditions = [ImageJob.status == 'queued',
                   ImageJob.execution_profile != '{}' if standard else ImageJob.execution_profile == '{}']
-    blocked = [owner for owner, count in running.items() if owner is not None and count >= ACCOUNT_IMAGE_LIMIT]
+    blocked = [owner for owner, count in running.items() if owner is not None and count >=
+               config['accounts'].get(owner, {}).get('concurrency', config['account_concurrency'])]
     if blocked:
         conditions.append(or_(ImageJob.owner_id.is_(None), ImageJob.owner_id.not_in(blocked)))
-    if running.get(None, 0) >= ACCOUNT_IMAGE_LIMIT:
+    if running.get(None, 0) >= config['account_concurrency']:
         conditions.append(ImageJob.owner_id.is_not(None))
     return select(ImageJob).where(*conditions).order_by(ImageJob.created_at, ImageJob.task_index, ImageJob.id)

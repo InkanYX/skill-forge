@@ -3,6 +3,7 @@ from typing import Literal
 
 import json
 import re
+import hashlib
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -63,6 +64,36 @@ DESIGN_START = '\n[Approved visual design v2]\n'
 DESIGN_END = '\n[/Approved visual design v2]'
 
 
+CJK = re.compile(r'[\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff]')
+
+
+class EnglishVisualDesign(BaseModel):
+    """English translation of the frozen contract, prepared before confirmation."""
+    model_config = ConfigDict(extra='forbid')
+    signature: str = Field(min_length=3, max_length=2000)
+    design: ShotDesign
+    layout: str = Field(min_length=1, max_length=6000)
+    campaign_rules: str = Field(min_length=3, max_length=20000)
+
+
+def has_untranslated_instructions(text, exact_copy=''):
+    # Only approved on-image copy may retain its original language. Individual
+    # lines may be quoted separately by the model for title/subtitle placement.
+    allowed = [exact_copy, *exact_copy.splitlines()]
+    for copy in sorted({value.strip() for value in allowed if value.strip()}, key=len, reverse=True):
+        text = text.replace(copy, '')
+    return bool(CJK.search(text))
+
+
+def validate_english_visual_design(value, shot):
+    translated = EnglishVisualDesign.model_validate(value).model_dump()
+    if translated['design']['style'] != shot['design']['style']:
+        raise ValueError('英文设计规范不能改变已确认风格。')
+    if has_untranslated_instructions(json.dumps(translated, ensure_ascii=False), shot.get('copy', '')):
+        raise ValueError('设计规范仍含未翻译的中文作图指令，请将指令译为英文，保留逐字图片文案。')
+    return translated
+
+
 def bind_design_prompts(content, brief, snapshot, main_ids=()):
     """Bind while saving the visible draft, never after user confirmation."""
     if not snapshot or not snapshot.get('version', '').startswith('2.'):
@@ -73,19 +104,44 @@ def bind_design_prompts(content, brief, snapshot, main_ids=()):
         shot = shots.get(item['shot_id'])
         if not shot or not shot.get('design'):
             raise ValueError('请先按新版规范重新策划并确认逐张设计方案。')
+        existing = re.search(re.escape(DESIGN_START) + '(.*?)' + re.escape(DESIGN_END), item['prompt'], flags=re.S)
         prompt = re.sub(re.escape(DESIGN_START) + '.*?' + re.escape(DESIGN_END), '', item['prompt'], flags=re.S).strip()
         design = shot['design']
+        source = {'style': design['style'], 'signature': snapshot.get('signatures', {}).get(design['style'], ''),
+                  'design': design, 'copy': shot.get('copy', ''), 'layout': shot.get('layout', ''),
+                  'campaign_rules': snapshot['rules']}
+        digest = hashlib.sha256(json.dumps(source, ensure_ascii=False, sort_keys=True).encode()).hexdigest()
+        translated = item.get('visual_design')
+        if translated is None and existing:
+            try:
+                saved, _ = json.JSONDecoder().raw_decode(existing[1].split('\n', 1)[1].lstrip())
+            except (ValueError, IndexError):
+                saved = {}
+            if not isinstance(saved, dict):
+                saved = {}
+            if saved.get('instruction_language') == 'en':
+                if saved.get('source_sha256') != digest:
+                    raise ValueError('已确认图需或风格已变化，请重新编写英文提示词后确认。')
+                translated = {key: saved[key] for key in EnglishVisualDesign.model_fields if key in saved}
+        if translated is not None:
+            contract = validate_english_visual_design(translated, shot)
+            if has_untranslated_instructions(prompt, shot.get('copy', '')):
+                raise ValueError('提示词正文仍含中文作图指令，请译为英文；已确认图片文案保留原语言。')
+            contract.update(style=design['style'], copy=shot.get('copy', ''),
+                            instruction_language='en', source_sha256=digest)
+        else:
+            # Retain compatibility for historical/manual drafts. Newly generated
+            # v2 prompts must provide an English contract in run_planning.
+            contract = source
         block = ('Execute the following user-confirmed visual decisions. Preserve the confirmed product, SKU, facts and exact copy. '
                  'This design contract controls expression only.\n'
-                 + json.dumps({'style': design['style'], 'signature': snapshot.get('signatures', {}).get(design['style'], ''),
-                     'design': design, 'copy': shot.get('copy', ''), 'layout': shot.get('layout', ''),
-                     'campaign_rules': snapshot['rules']}, ensure_ascii=False))
+                 + json.dumps(contract, ensure_ascii=False))
         if item['shot_id'] in main_ids:
             block += '\nProduct-only main image: no added text, icons, badges, people or non-sale props. Confirmed background remains applicable.'
         prompt = prompt + DESIGN_START + block + DESIGN_END
         if len(prompt) > 32000:
             raise ValueError(f'{shot["name"]}：合并已确认设计后提示词超过 32000 字符，请精简正文。')
-        result.append({**item, 'prompt': prompt})
+        result.append({**{key: value for key, value in item.items() if key != 'visual_design'}, 'prompt': prompt})
     return {**content, 'prompts': result}
 
 

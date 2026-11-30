@@ -29,6 +29,11 @@ def workflow(standard, monkeypatch):
         assert model == 'planning-model' and key == KEY
         payload = next(json.loads(item['content']) for item in messages
                      if item['role'] == 'user' and isinstance(item['content'], str) and item['content'].startswith('{'))
+        if payload.get('revision_mode') == 'user_first':
+            return {'content':json.dumps({'status':'ready','user_issue':'只调整指定背景',
+                'requested_changes':['调整背景'],'preserve':['产品结构和颜色'],
+                'observed_issues':['背景需要调整'],'correction_steps':['只替换指定背景'],
+                'uncertainties':[],'prompt':'Edit the requested background. Preserve the product structure and color. Output: PNG.'})}
         if 'schema' in payload and ('revision_context' in payload or 'user_instruction' in payload):
             return {'content':json.dumps({'status':'ready','user_issue':'只调整指定背景',
                 'requested_changes':['调整背景'],'preserve':['产品结构和颜色']})}
@@ -181,7 +186,7 @@ def test_failed_review_preserves_native_image_and_requires_manual_review(workflo
     assert client.get('/api/image-jobs/tasks/' + images[0]['task_id']).json()['status'] == 'needs_review'
 
 
-def test_edit_compares_to_original_product_photo_instead_of_previous_generated_errors(workflow):
+def test_edit_uses_current_artwork_without_implicitly_reading_original_photo(workflow):
     client, store, engine, directory, config, captured = workflow
     buffer = io.BytesIO()
     Image.new('RGB', (12, 8), 'red').save(buffer, 'PNG')
@@ -197,13 +202,13 @@ def test_edit_compares_to_original_product_photo_instead_of_previous_generated_e
         assert reference == generated
         return fake_executor(folder, profile, key, prompt, reference)
     assert process_standard_one(store, edit_executor)
-    assert captured['analysis'][-1][1] == png()
-    assert captured['reviews'][-1][1] == png()
+    assert captured['analysis'][-1][1] is None
+    assert captured['reviews'][-1][1] == generated
     with Session(engine) as session:
         run = session.get(AgentRun, revised[0]['task_id'])
         assert (directory / 'agent-runs' / run.id / 'reference.png').read_bytes() == png()
     latest = client.get('/api/image-jobs/tasks/' + revised[0]['task_id']).json()['agent_run_id']
-    assert (directory / 'agent-runs' / latest / 'reference.png').read_bytes() == png()
+    assert (directory / 'agent-runs' / latest / 'reference.png').read_bytes() == generated
 
 
 def test_text_provider_denial_saves_real_redacted_response_and_never_calls_images(workflow, monkeypatch):

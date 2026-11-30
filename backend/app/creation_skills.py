@@ -23,6 +23,37 @@ PURPOSE_FILES = {
 }
 
 
+def planning_snapshot(engine, directory, owner, snapshot, image_type):
+    """Pin the product workflow and A+ companion without upgrading frozen versions."""
+    catalog = {item['skill_id']: dict(item) for item in
+               [snapshot['primary'], *snapshot.get('companions', []), *snapshot.get('catalog', [])]}
+    def required(name):
+        saved = next((item for item in catalog.values() if item['name'] == name), None)
+        if saved is not None:
+            with Session(engine) as session:
+                package = session.get(SkillPackage, saved['skill_id'])
+                if package and package.source == 'builtin': return saved
+        with Session(engine) as session:
+            package = session.scalar(select(SkillPackage).where(SkillPackage.name == name, SkillPackage.source == 'builtin'))
+        if package is None:
+            seed_builtin(engine, directory)
+            with Session(engine) as session:
+                package = session.scalar(select(SkillPackage).where(SkillPackage.name == name, SkillPackage.source == 'builtin'))
+        if package is None: raise HTTPException(422, f'缺少必要技能：{name}，请恢复内置技能后重试。')
+        return select_skill(engine, directory, owner, {'skill_id': package.id})
+    base = required(DEFAULT_SKILL)
+    mandatory = [base]
+    if image_type == 'a_plus': mandatory.append(required('amazon-a-plus'))
+    catalog.update({item['skill_id']: item for item in mandatory})
+    pinned = list(dict.fromkeys([*(item['skill_id'] for item in mandatory), *snapshot.get('pinned', [])]))
+    resources = dict(snapshot.get('required_resources', {}))
+    resources[base['skill_id']] = ['references/campaign-style.md', 'references/layout-design.md',
+        'references/content-depth-and-supporting-visuals.md',
+        'references/aplus-scene-editorial.md' if image_type == 'a_plus' else 'references/listing-image-requirements.md']
+    return {**snapshot, 'primary': base, 'companions': [item for item in mandatory[1:]],
+            'catalog': list(catalog.values()), 'pinned': pinned, 'required_resources': resources}
+
+
 def purpose_for(prompt: str) -> str:
     if prompt in PURPOSE_FILES:
         return prompt

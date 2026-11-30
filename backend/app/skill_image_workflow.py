@@ -173,16 +173,21 @@ def review(store, owner, directory: Path, requirements: str, prompt: str, refere
         return pending
     try:
         image = (directory / 'preview.jpg') if (directory / 'preview.jpg').is_file() else directory / 'result.png'
-        direction = profile.get('visual_style') if profile else None
-        shot_design = profile.get('shot_design') if profile else None
-        main_image = bool(profile and profile.get('shot_role') == 'main-image')
+        revision = bool(profile and profile.get('revision_context'))
+        direction = profile.get('visual_style') if profile and not revision else None
+        shot_design = profile.get('shot_design') if profile and not revision else None
+        main_image = bool(profile and not revision and profile.get('shot_role') == 'main-image')
         style_review = ('\n本次确认的视觉规范：' + json.dumps(direction, ensure_ascii=False)
             + ('\n按主图职责检查适用的风格与构图。' if main_image else '\n逐项检查风格、构图、文字密度与可读性；单图不能证明整套构图有变化，标记该项需整套人工检查。')) if direction else ''
         if main_image:
             style_review += '\n图型优先：本图是 Listing 商品套图主图，仅检查产品完整展示、结构保真、构图与光影；不得要求增加广告文案或套用附图/A+文字排版。新增标题、卖点、图标、徽章、水印、边框、人物和非售卖道具应标记返工；产品本身已有真实标识保留。背景依确认图需，不强制白底。'
         if shot_design:
             style_review += '\n逐项对照本张已确认设计：' + json.dumps(shot_design, ensure_ascii=False) + '\n分别检查构图占比、景别机位、层次、光线、文字位置及风格辨识度；偏离时明确指出，不以提示词中出现风格名当作通过依据。不能从像素确认的项目标记 uncertain。'
-        raw = _vision(url, key, model, image.read_bytes(), REVIEW_INSTRUCTIONS
+        instructions = ('按用户本次要求与实际编辑提示词检查修改是否完成、是否误改无关内容；本次要求高于旧图需和风格规范。'
+            '不要以缺少精确尺寸或与旧版构图不同判为失败。只返回 JSON：'
+            'checks 必须覆盖 structure、quantity、proportion、material、color、text、lighting、requirements 八项，不适用时说明。'
+            '{"status":"passed|rework|uncertain","summary":"说明","checks":[{"item":"检查项","status":"passed|rework|uncertain","detail":"依据"}]}。') if revision else REVIEW_INSTRUCTIONS
+        raw = _vision(url, key, model, image.read_bytes(), instructions
                       + '\n用户制作要求：' + requirements + '\n实际提示词：' + prompt + style_review, reference=reference,
                       parameters=profile.get('review_parameters', {}) if profile else store.parameters(owner, 'vision'))
         result = {**parse_review(raw), 'method': 'vision', 'model': model,

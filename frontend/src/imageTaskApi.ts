@@ -14,6 +14,8 @@ export interface ImageRecord {
     skill_workflow?: {primary: {name: string; version: string; version_id: string}; companions: {name: string; version: string}[]; purpose: string};
   }; execution_result?: {
     revision_analysis?: {stage:string;source_job_id:string;user_instruction:string;text_model?:string;vision_model?:string;
+      read_uploaded_materials?:boolean;product_card?:Record<string,unknown>;
+      use_revision_skill?:boolean;skill_mode?:string;used_skills?:{name:string;version:string}[];
       error?:string;visual_observations?:string;prompt_checks?:{severity:string;message:string}[];
       edit_reference?:{source_job_id:string;available:boolean;role:string};
       edit_reference_reads?:{crop:number[]|null;question:string;observation:string}[];

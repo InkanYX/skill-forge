@@ -21,10 +21,13 @@ from app.creation_skills import snapshot_for, refresh_builtin_snapshot
 from app.image_jobs import now, create_jobs, view as job_view, artifact
 from app.image_provider import GenerationError, MAX_IMAGE
 from app.image_sizes import ImageSize
-from app.visual_styles import VisualStyle, ShotDesign, PRESETS, STYLE_VERSION, snapshot_style, layout_warnings, validate_designs, bind_design_prompts
+from app.visual_styles import (VisualStyle, ShotDesign, PRESETS, STYLE_VERSION, snapshot_style,
+    layout_warnings, validate_designs, bind_design_prompts, EnglishVisualDesign,
+    has_untranslated_instructions, validate_english_visual_design)
 from app.learning_feedback import LearningSettings
 from app.image_purpose import project_image_type, main_shot_ids, has_image_copy, main_prompt_has_copy
 from app.product_research import ResearchSettings, RankedSellingPoint, research_context, validate_ranked_points, RESEARCH_INSTRUCTIONS
+from app.brief_requirements import ProductionCard, CARD_INSTRUCTIONS, validate_cards
 
 STAGES = ('analysis', 'brief', 'prompts')
 LOCK = RLock()
@@ -105,9 +108,11 @@ class Shot(BaseModel):
     size: ImageSize = 'default'
     reference_ids: list[str] = Field(default_factory=list, max_length=8)
     design: ShotDesign | None = None
+    production: ProductionCard | None = None
 
 
 class Brief(BaseModel):
+    production_version: Literal[1] | None = None
     art_direction: str = Field(default='', max_length=5000)
     planning_summary: str = Field(default='', max_length=4000)
     shots: list[Shot] = Field(min_length=1, max_length=16)
@@ -132,6 +137,7 @@ class Prompts(BaseModel):
 class PromptText(BaseModel):
     shot_id: str = Field(min_length=1, max_length=80)
     prompt: str = Field(min_length=1, max_length=32000)
+    visual_design: EnglishVisualDesign | None = None
 
 
 class PromptTexts(BaseModel):
@@ -246,7 +252,12 @@ def validate_document(stage, content, session, data, project_id, analysis_report
         if stage == 'prompts' and any(entry['shot_id'] in main_ids and main_prompt_has_copy(entry['prompt']) for entry in entries):
             raise HTTPException(422, '商品套图主图提示词包含新增文字要求，请删除标题、卖点、徽章及广告字后重新确认。')
         try:
-            if stage == 'brief': validate_designs(entries, data.get('visual_style_snapshot'))
+            if stage == 'brief':
+                validate_designs(entries, data.get('visual_style_snapshot'))
+                old_id = data.get('active', {}).get('brief')
+                old = session.get(CreationDocument, old_id) if old_id else None
+                if value.get('production_version') == 1 or (old and json.loads(old.content).get('production_version') == 1):
+                    validate_cards(value)
             if stage == 'prompts': value = bind_design_prompts(value, brief, data.get('visual_style_snapshot'), main_ids)
         except ValueError as error: raise HTTPException(422, str(error)) from None
     if stage == 'analysis':
@@ -665,13 +676,20 @@ def build_creation_router(store):
             payload['settings']['visual_style'] = data.get('visual_style_snapshot')
             payload['settings']['learning'] = data.get('learning', {})
             payload['settings']['image_type'] = project_image_type(data)
+            if stage in ('brief', 'prompts'):
+                from app.creation_skills import planning_snapshot
+                payload['skill_snapshot'] = planning_snapshot(store.engine, store.directory, request.state.image_owner,
+                    payload['skill_snapshot'], payload['settings']['image_type'])
             payload['settings'].update({key: data.get(key, '') for key in ('market', 'language', 'audience', 'selected_selling_points')})
             payload['template'] = data.get('template')
             if data.get('case_reference'):
                 payload['template'] = {**(payload['template'] or {}), 'case_reference': data['case_reference'],
                     'case_usage': '仅借鉴视觉风格、信息组织和已确认经验；旧案例参数、文案及SKU不作为目标产品事实。'}
             from app.product_experience import matching_experience
-            if row.source_product_id and stage in ('brief', 'prompts'):
+            if row.kind == 'plan' and stage in ('brief', 'prompts'):
+                # A new plan must not acquire content from a sibling through the learning path.
+                data.setdefault('drawing_experience', {})[stage] = []
+            elif row.source_product_id and stage in ('brief', 'prompts'):
                 context = {**data, 'purpose': row.title + '\n' + data.get('goal', '')}
                 data.setdefault('drawing_experience', {})[stage] = matching_experience(session, row.source_product_id, context, request.state.image_owner)
             payload['drawing_experience'] = data.get('drawing_experience', {})
@@ -720,7 +738,9 @@ brief：只依据已确认分析，按目标数量安排 shots，每张提供独
 Listing 商品套图：首张主图只用于完整展示同一可售 SKU，无新增文字、标题、副标题、卖点、图标、徽章、水印、边框、装饰信息模块、人物或非售卖道具；copy 为空。保留参考图上真实已有的产品标识，不抹掉或重写；不能把整套字体、文字密度或杂志风格强加到主图。主图背景遵从用户已确认的非白底或场景要求；未指定时依技能和目标槽位处理，不把无字要求误解成强制白底。附图才使用已确认的文案、图形和差异化排版。
 A+：默认 Premium A+ 桌面端，未明确指定其他模块或手机端时，逐张 size 为 1464x600；首张可为带标题文案的场景英雄图，不自动安排白底。1464x600 和 A+ 文字规范只适用于 A+，不扩展到 Listing。用户明确选择的尺寸和背景优先。
 套图与A+画册制作：套图读取 listing-scene-editorial.md，A+读取 aplus-scene-editorial.md（使用内置商品技能时均随入口加载）。每张 objective 说明解决哪个购买问题，notes 写模块职责、证据依据、与相邻图新增的信息及小屏可读性/重排意图。按请求图数选择适用的场景、完整状态对照、尺寸、材质证据、操作和清单，不固定十张，不复制旧产品参数或场景。Listing主图完整展示产品、无新增文案图形；附图独立可读，保持确认画幅；A+可连续叙事，不能把套图换尺寸当作A+。campaign_treatment=scene_editorial 采用沉浸场景与证据编排；仅 light_gold 选用浅色字与细金线图形语言，配色与用户要求优先。实际编辑底图、真实产品和样式参考角色分开，保留已认可的比例、遮挡及文案修正，不把参考成图当唯一结构证据。
-prompts：严格对照已确认图需逐张编写完整 prompt，shot_id 一致，融入用户补充的风格排版。只输出 shot_id 和 prompt；参考图由程序固定继承已确认图需，不输出或修改 reference_ids，也不能在提示词中要求新增或替换参考素材。
+prompts：严格对照已确认图需逐张编写完整 prompt，shot_id 一致，融入用户补充的风格排版。production 制作卡中的产品保护、证据表达、人物道具边界、参考角色与验收点是已确认执行要求，需转成英文作图指令，不原样追加中文或遗漏。按 schema 输出 shot_id、prompt 及适用时的 visual_design；参考图由程序固定继承已确认图需，不输出或修改 reference_ids，也不能在提示词中要求新增或替换参考素材。
+提示词语言：分析、图需和给用户的说明可使用中文；最终 prompt 的场景、构图、光线、材质、排版及禁止事项全部使用英文。图中实际显示的已确认 copy 严格保留目标语言、原文、数字和条件，不能为了英文指令而翻译中文图片文案。用户要求和资料中的中文作图说明须先理解再译为英文，不能原样拼接在尾部。
+新版视觉规范的 prompts 还须按 schema 输出 visual_design：将该张已确认 design 各字段、layout、对应 signature 和完整冻结 campaign_rules 忠实翻译为英文，不改变构图或风格，不省略配色、整套变化及图型规则。无布局文字时 layout 写明无额外布局要求。其中引用的实际图片文案仍逐字保留原语言。程序会把这份英文规范合入可见提示词供用户确认；不要自行输出 Approved visual design 包装段，不计算哈希。
 Listing 主图提示词明确写入完整展示商品、无新增文案/图形装饰；不使用附图/A+的 Exact copy 和 Typography 成品套版。若旧主图图需含广告字，应先修订图需并重新确认，不能把冲突带入生图。A+ 和附图按各自职责保留准确文案。
 参考图 ID 只能从本任务上传图片中选择；风格参考不能当成产品事实。没有资料支持的参数不要编造。
 技能中的接口配置、模型和参数仅作示例；以网站选择为准。不得执行脚本或声称已安装依赖、配置环境、生成图片。
@@ -750,7 +770,18 @@ def run_planning(store, execution_id, project_id, payload, stage):
         'main_shot_ids': sorted(main_shot_ids(payload['settings'], payload['previous'].get('brief', {}))),
         'listing_first_shot': 'product-only; no added copy or graphic overlays; preserve confirmed background',
         'a_plus': 'copy-bearing modules; desktop defaults apply only to A+'}
-    if stage=='brief': brief['content_planning']=payload.get('content_planning')
+    if stage=='brief':
+        brief['content_planning'] = {**(payload.get('content_planning') or {}), 'history': []}
+        brief['output_schema']['properties']['production_version'] = {'type': 'integer', 'const': 1}
+        brief['output_schema']['required'] = list(dict.fromkeys([*brief['output_schema'].get('required', []), 'production_version', 'art_direction', 'planning_summary']))
+        shot_schema = brief['output_schema']['$defs']['Shot']
+        shot_schema['required'] = list(dict.fromkeys([*shot_schema.get('required', []), 'production', 'design']))
+        shot_schema['properties']['production'] = {'$ref': '#/$defs/ProductionCard'}
+        shot_schema['properties']['design'] = {'$ref': '#/$defs/ShotDesign'}
+    english_design = stage == 'prompts' and (payload['settings'].get('visual_style') or {}).get('version', '').startswith('2.')
+    if english_design:
+        brief['output_schema']['$defs']['PromptText']['required'].append('visual_design')
+        brief['output_schema']['$defs']['PromptText']['properties']['visual_design'] = {'$ref': '#/$defs/EnglishVisualDesign'}
     if stage == 'brief' and (payload['settings'].get('visual_style') or {}).get('version', '').startswith('2.'):
         shot_schema = brief['output_schema']['$defs']['Shot']
         shot_schema['required'] = list(dict.fromkeys([*shot_schema.get('required', []), 'design']))
@@ -798,10 +829,13 @@ def run_planning(store, execution_id, project_id, payload, stage):
             text = reply.strip()
             if text.startswith('```'): text = text.split('\n', 1)[-1].rsplit('```', 1)[0]
             proposed = Brief.model_validate(json.loads(text)).model_dump(by_alias=True, exclude_none=True)
+            validate_cards(proposed)
+            if not proposed.get('art_direction', '').strip() or not proposed.get('planning_summary', '').strip():
+                raise ValueError('需补全整套视觉系统及策划主线说明。')
             validate_designs(proposed['shots'], payload['settings'].get('visual_style'))
         except (ValueError, AttributeError) as error:
-            return ('请保留已有产品事实、技能与策划内容，只补全或纠正逐张 design，然后重新提交完整 JSON。'
-                    '每张明确 style、composition、camera、depth、lighting、typography、rationale，不要用泛泛的风格形容词代替设计。'
+            return ('请保留已有产品事实、技能与策划内容，补全或纠正逐张 design 和 production 制作卡，重新提交完整 JSON。'
+                    '每张明确构图、机位、空间、光线、文字、参考角色、事实依据、产品保护、道具边界及验收点；不适用项说明原因。'
                     '检查结果：' + str(error)[:2000])
         return None
     try:
@@ -817,16 +851,47 @@ def run_planning(store, execution_id, project_id, payload, stage):
                     return '保留本轮已读取的产品事实，无需重新读取资料；补全 ranked_selling_points 候选池，每项有 id、title、产品依据和资料 ID。仅由产品资料提炼，不进行市场评论统计。重新输出完整 JSON。'
                 return None
             completion_options['response_check'] = candidate_check
-        if stage == 'brief' and (payload['settings'].get('visual_style') or {}).get('version', '').startswith('2.'):
+        if stage == 'brief':
             completion_options['response_check'] = design_check
-        reply, trace = plan_with_skills(store.engine, store.directory, directory, payload['skill_snapshot'], INSTRUCTIONS+(PLANNING_INSTRUCTIONS if stage=='brief' else '')+(RESEARCH_INSTRUCTIONS if brief.get('market_research') else ''), brief,
+        if stage == 'prompts':
+            def prompt_language_check(text):
+                try:
+                    candidate = text.strip()
+                    if candidate.startswith('```'):
+                        candidate = candidate.split('\n', 1)[-1].rsplit('```', 1)[0]
+                    prompts = PromptTexts.model_validate(json.loads(candidate)).prompts
+                    shots = {shot['id']: shot for shot in payload['previous']['brief']['shots']}
+                    if {entry.shot_id for entry in prompts} != set(shots) or len(prompts) != len(shots):
+                        raise ValueError('提示词需与已确认图需逐张对应。')
+                    for entry in prompts:
+                        shot = shots[entry.shot_id]
+                        if has_untranslated_instructions(entry.prompt, shot.get('copy', '')):
+                            raise ValueError('prompt 的作图指令仍含中文。')
+                        if english_design:
+                            validate_english_visual_design(entry.visual_design, shot)
+                    return None
+                except (ValueError, TypeError, KeyError):
+                    return ('保留已读资料和已确认图需，重新输出完整提示词 JSON。所有作图指令使用英文；'
+                            '仅已确认的图片 copy 保留原语言与原文。新版风格必须提供完整英文 visual_design，'
+                            '忠实翻译该张 design、layout、signature 和冻结 campaign_rules，不改动风格与产品事实。')
+            completion_options['response_check'] = prompt_language_check
+        reply, trace = plan_with_skills(store.engine, store.directory, directory, payload['skill_snapshot'], INSTRUCTIONS+(PLANNING_INSTRUCTIONS + CARD_INSTRUCTIONS if stage=='brief' else '')+(RESEARCH_INSTRUCTIONS if brief.get('market_research') else ''), brief,
             lambda messages, bound_tools: _chat(profile['base_url'], key, profile['model'], messages, bound_tools,
                 timeout=450 if payload.get('analysis_phase') == 'materials' else 300, parameters=profile['parameters']), extra_tools=tools, **completion_options)
         value = reply.strip()
         if value.startswith('```'): value = value.split('\n', 1)[-1].rsplit('```', 1)[0]
         (directory / 'planning-response.txt').write_text(value, encoding='utf-8')
         content = json.loads(value)
+        if stage == 'brief':
+            rejection = design_check(value)
+            if rejection: raise GenerationError('图需制作卡或设计方案不完整，旧方案已保留；请补全后重新提交。')
         if stage == 'prompts':
+            rejection = prompt_language_check(value)
+            if rejection:
+                raise GenerationError('提示词指令或设计规范未完成英文整理，未提交生图；请重新编写提示词。')
+            if english_design:
+                content = bind_design_prompts(content, payload['previous']['brief'], payload['settings']['visual_style'],
+                    main_shot_ids(payload['settings'], payload['previous']['brief']))
             content = inherit_prompt_references(content, payload['previous']['brief'])
         parsed = SCHEMAS[stage].model_validate(content).model_dump(by_alias=True, exclude_none=True)
         if stage == 'analysis':

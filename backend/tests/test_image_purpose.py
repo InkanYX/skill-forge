@@ -85,7 +85,7 @@ def test_planner_receives_explicit_listing_role_policy(project_setup, monkeypatc
     client, store, engine, directory, _ = project_setup
     project = confirmed_project(project_setup)
     captured = {}
-    def planner(engine, storage, output, snapshot, instructions, brief, provider, extra_tools=None):
+    def planner(engine, storage, output, snapshot, instructions, brief, provider, extra_tools=None, response_check=None):
         captured.update(brief)
         return json.dumps({'prompts':[{'shot_id':'scene','prompt':'Complete product. No added text.'},
             {'shot_id':'detail','prompt':'Exact copy: "Connection detail"'}]}), {}

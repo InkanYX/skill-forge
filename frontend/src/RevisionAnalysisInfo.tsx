@@ -6,9 +6,11 @@ export default function RevisionAnalysisInfo({item}:{item:ImageRecord}) {
   const labels:Record<string,string>={understanding:'正在理解修改要求',inspecting:'正在分析来源图片',planning:'正在编写编辑提示词',ready:'修改分析与提示词已准备',failed:'修改分析未完成'};
   return <details className="skill-execution-info"><summary>{labels[analysis.stage]||'修改分析记录'}</summary>
     <p>你的要求：{analysis.user_instruction}</p>
+    {analysis.read_uploaded_materials!==undefined&&<p>上传资料读取：{analysis.read_uploaded_materials?'已开启，按需查阅':'未开启，不读取原始上传文件'}</p>}
+    {analysis.use_revision_skill!==undefined&&<p>改图 Skill：{analysis.use_revision_skill?analysis.used_skills?.length?analysis.used_skills.map(skill=>`${skill.name} · ${skill.version}`).join('、'):'已开启，正在加载':'本次关闭'}</p>}
     {analysis.intent&&<p>需求理解：{analysis.intent.user_issue}</p>}
     {analysis.visual_observations&&<details><summary>图片实际分析</summary><p className="case-prompt">{analysis.visual_observations}</p></details>}
-    {analysis.edit_reference?.available&&<p>实际编辑底图已加载，可核对全图或局部；已再次查看 {analysis.edit_reference_reads?.length||0} 次。</p>}
+    {analysis.edit_reference?.available&&<p>实际编辑底图已加载并完成视觉分析。</p>}
     {!!analysis.edit_reference_reads?.length&&<details><summary>编辑底图核对记录</summary><ul>{analysis.edit_reference_reads.map((read,index)=><li key={index}>
       {read.crop?`局部：${read.crop.join(', ')}`:'全图'}{read.question&&` · ${read.question}`}
       <p className="case-prompt">{read.observation}</p>
