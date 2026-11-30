@@ -49,6 +49,21 @@ export function ProjectHistory({project,stages}:{project:Project;stages:('analys
   const values=project.history.filter(item=>stages.includes(item.stage));
   return values.length?<details className="guided-card"><summary>历史版本 · {values.length} 份</summary>{values.slice().reverse().map(doc=><details key={doc.id}><summary>{stageNames[doc.stage]} · 版本 {doc.version} · {formatTaskTime(doc.created_at)}</summary><pre>{JSON.stringify(doc.content,null,2)}</pre></details>)}</details>:null;
 }
+export function PromptGenerationProgress({project}:{project:Project}){
+  const execution=project.executions.slice().reverse().find(item=>item.stage==='prompts');
+  const progress=execution?.output.prompt_progress;
+  if(!progress)return null;
+  const running=execution.status==='running'||execution.status==='queued';
+  return <aside className="upload-progress" role="status" aria-live="polite" aria-label="提示词生成进度">
+    {running&&<span className="upload-spinner" aria-hidden="true"/>}
+    <div><strong>逐张生成提示词 · 已完成 {progress.completed} / {progress.total}</strong>
+      {running&&progress.current_name&&<p>正在编写：{progress.current_name}</p>}
+      {!running&&execution.status!=='succeeded'&&<p>已完成部分已保存，输入未改变时重新编写可继续。</p>}
+      {running&&<small>单次模型请求最多等待 {progress.timeout_seconds/60} 分钟，进度自动保存。</small>}
+      {progress.reused>0&&<small>已续用 {progress.reused} 张完成结果。</small>}
+    </div><progress value={progress.completed} max={progress.total} aria-label="逐张提示词完成数量"/>
+  </aside>;
+}
 export function ProjectLog({project,stages}:{project:Project;stages:('analysis'|'brief'|'prompts'|'images')[]}){
   const values=project.executions.filter(item=>stages.includes(item.stage));
   if(!values.length)return null;

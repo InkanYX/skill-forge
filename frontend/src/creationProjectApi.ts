@@ -25,6 +25,7 @@ export interface RankedSellingPoint {id:string;title:string;priority:'P1'|'P2'|'
 export interface DocumentContent { facts?: string; selling_points?: string; questions?: string; market_summary?:string;ranked_selling_points?:RankedSellingPoint[];research_snapshot?:ResearchReport;art_direction?: string; planning_summary?:string;production_version?:1; shots?: Shot[]; prompts?: Prompt[] }
 export interface ProjectDocument { id: string; version: number; content: DocumentContent; confirmed_at: string | null }
 export interface AnalysisPipeline {phase:'materials'|'research'|'reviews'|'ranking'|'saving'|'completed';status:'running'|'failed'|'completed';completed_batches:number;total_batches:number;document_id:string|null;updated_at:string;error:string;can_resume:boolean;materials_saved:boolean}
+export interface PromptProgress {status:'running'|'failed'|'completed';completed:number;total:number;current:string;current_name:string;timeout_seconds:number;reused:number}
 export interface Project {
   id: string; title: string; revision: number; stage: Stage | 'images'; busy: boolean; created_at: string; updated_at: string;
   kind: 'product' | 'plan' | 'legacy'; source_product_id: string | null; analysis_confirmed: boolean; can_edit: boolean;
@@ -42,7 +43,7 @@ export interface Project {
   skill: Record<string, unknown>; documents: Record<Stage, ProjectDocument | null>;
   materials: Material[]; images: ImageRecord[];
   messages: { role: string; stage: string; content: string; created_at: string }[];
-  executions: { id: string; stage: Stage | 'images'; status: string; error: string; created_at: string; updated_at: string; output: {research_progress?:{snapshot_id:string;current:string;completed:number;total:number;warnings:string[]};diagnostic?: Record<string, unknown>; trace?: { document_id?:string;brief_planning?:BriefPlanningReport|null;used_skills?: { name: string }[]; materials?: { name: string; page: number; method: string }[]; files?: { path: string }[] } } }[];
+  executions: { id: string; stage: Stage | 'images'; status: string; error: string; created_at: string; updated_at: string; output: {prompt_progress?:PromptProgress;research_progress?:{snapshot_id:string;current:string;completed:number;total:number;warnings:string[]};diagnostic?: Record<string, unknown>; trace?: { document_id?:string;brief_planning?:BriefPlanningReport|null;used_skills?: { name: string }[]; materials?: { name: string; page: number; method: string }[]; files?: { path: string }[] } } }[];
   history: (ProjectDocument & { stage: Stage; created_at: string })[];
   batches: { execution_id: string; job_ids: string[]; created_at: string; version_number?: number }[];
 }

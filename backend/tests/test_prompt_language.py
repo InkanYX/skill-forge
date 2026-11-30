@@ -93,7 +93,7 @@ def test_generated_english_contract_is_confirmed_and_inherits_references(project
         assert model_input['settings']['visual_style'] == chosen
         assert '全部使用英文' in args[4]
         raw = {'prompts': [{'shot_id': item['id'], 'prompt': 'Show the complete original product in the garden.',
-            'visual_design': english_design()} for item in brief['shots']]}
+            'visual_design': english_design()} for item in model_input['previous']['brief']['shots']]}
         checker = kwargs['response_check']
         assert checker(json.dumps(raw)) is None
         bad = copy.deepcopy(raw)
@@ -111,7 +111,7 @@ def test_generated_english_contract_is_confirmed_and_inherits_references(project
     assert process_creation_one(store)
     saved = client.get(root).json()
     assert saved['executions'][-1]['status'] == 'succeeded', saved['executions'][-1]
-    assert len(seen) == 1
+    assert len(seen) == len(brief['shots'])
     for entry, source in zip(saved['documents']['prompts']['content']['prompts'], brief['shots']):
         assert not has_untranslated_instructions(entry['prompt'])
         assert entry['reference_ids'] == source['reference_ids']

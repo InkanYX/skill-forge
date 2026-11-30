@@ -747,10 +747,17 @@ Listing 主图提示词明确写入完整展示商品、无新增文案/图形�
 缺失信息可以在分析的 questions 中提出；后续阶段遵守用户确认的事实和取舍。所有图片调用由确认后的独立阶段执行。'''
 
 
-def run_planning(store, execution_id, project_id, payload, stage):
+def run_planning(store, execution_id, project_id, payload, stage, *, prompt_shot=None, prompt_index=0, heartbeat=None):
     from app.agent_runtime import _chat
     from app.skill_agent import plan_with_skills
+    from app.prompt_sequence import run_prompt_sequence, PROMPT_CALL_TIMEOUT
+    if stage == 'prompts' and prompt_shot is None:
+        return run_prompt_sequence(store, execution_id, project_id, payload,
+            lambda shot, index, beat: run_planning(store, execution_id, project_id, payload, stage,
+                prompt_shot=shot, prompt_index=index, heartbeat=beat))
     directory = store.directory / 'creation-projects' / project_id / 'executions' / execution_id
+    if prompt_shot is not None:
+        directory = directory / f'shot-{prompt_index + 1:02d}'
     directory.mkdir(parents=True, exist_ok=True)
     reads = []
     tools = material_tools(store.directory, project_id, payload['materials'], reads)
@@ -770,6 +777,19 @@ def run_planning(store, execution_id, project_id, payload, stage):
         'main_shot_ids': sorted(main_shot_ids(payload['settings'], payload['previous'].get('brief', {}))),
         'listing_first_shot': 'product-only; no added copy or graphic overlays; preserve confirmed background',
         'a_plus': 'copy-bearing modules; desktop defaults apply only to A+'}
+    if prompt_shot is not None:
+        confirmed = payload['previous']['brief']
+        brief['previous'] = {**brief['previous'], 'brief': {**confirmed, 'shots': [prompt_shot]}}
+        brief['prompt_generation'] = {'current_shot_id': prompt_shot['id'], 'index': prompt_index + 1,
+            'total': len(confirmed['shots']),
+            'policy': '本次仅生成当前一张的完整提示词；其他图仅供理解整套节奏，不输出其他图。',
+            'sequence': [{key: shot.get(key, '') for key in ('id', 'name', 'objective', 'selling_point')}
+                         for shot in confirmed['shots']]}
+        brief['output_schema']['properties']['prompts'].update(minItems=1, maxItems=1)
+        brief['output_schema']['$defs']['PromptText']['properties']['shot_id']['enum'] = [prompt_shot['id']]
+        if brief.get('current_draft'):
+            brief['current_draft'] = {'prompts': [entry for entry in brief['current_draft'].get('prompts', [])
+                                                if entry['shot_id'] == prompt_shot['id']]}
     if stage=='brief':
         brief['content_planning'] = {**(payload.get('content_planning') or {}), 'history': []}
         brief['output_schema']['properties']['production_version'] = {'type': 'integer', 'const': 1}
@@ -860,7 +880,7 @@ def run_planning(store, execution_id, project_id, payload, stage):
                     if candidate.startswith('```'):
                         candidate = candidate.split('\n', 1)[-1].rsplit('```', 1)[0]
                     prompts = PromptTexts.model_validate(json.loads(candidate)).prompts
-                    shots = {shot['id']: shot for shot in payload['previous']['brief']['shots']}
+                    shots = {shot['id']: shot for shot in ([prompt_shot] if prompt_shot is not None else payload['previous']['brief']['shots'])}
                     if {entry.shot_id for entry in prompts} != set(shots) or len(prompts) != len(shots):
                         raise ValueError('提示词需与已确认图需逐张对应。')
                     for entry in prompts:
@@ -875,9 +895,14 @@ def run_planning(store, execution_id, project_id, payload, stage):
                             '仅已确认的图片 copy 保留原语言与原文。新版风格必须提供完整英文 visual_design，'
                             '忠实翻译该张 design、layout、signature 和冻结 campaign_rules，不改动风格与产品事实。')
             completion_options['response_check'] = prompt_language_check
+        def invoke(messages, bound_tools):
+            if heartbeat is not None:
+                heartbeat()
+            return _chat(profile['base_url'], key, profile['model'], messages, bound_tools,
+                timeout=PROMPT_CALL_TIMEOUT if stage == 'prompts' else 450 if payload.get('analysis_phase') == 'materials' else 300,
+                parameters=profile['parameters'])
         reply, trace = plan_with_skills(store.engine, store.directory, directory, payload['skill_snapshot'], INSTRUCTIONS+(PLANNING_INSTRUCTIONS + CARD_INSTRUCTIONS if stage=='brief' else '')+(RESEARCH_INSTRUCTIONS if brief.get('market_research') else ''), brief,
-            lambda messages, bound_tools: _chat(profile['base_url'], key, profile['model'], messages, bound_tools,
-                timeout=450 if payload.get('analysis_phase') == 'materials' else 300, parameters=profile['parameters']), extra_tools=tools, **completion_options)
+            invoke, extra_tools=tools, **completion_options)
         value = reply.strip()
         if value.startswith('```'): value = value.split('\n', 1)[-1].rsplit('```', 1)[0]
         (directory / 'planning-response.txt').write_text(value, encoding='utf-8')
@@ -1008,7 +1033,7 @@ def process_creation_one(store, planner=None):
                         updated_at=now(), error='')
             else:
                 data.setdefault('batches', []).append({'execution_id': identifier, **result, 'created_at': now()})
-            execution.status, execution.output, execution.updated_at, execution.lease_until = 'succeeded', json.dumps({'trace': trace, **({'images': result} if stage == 'images' else {})}, ensure_ascii=False), now(), None
+            execution.status, execution.output, execution.updated_at, execution.lease_until = 'succeeded', json.dumps({**json.loads(execution.output), 'trace': trace, **({'images': result} if stage == 'images' else {})}, ensure_ascii=False), now(), None
             data['messages'].append({'role': 'assistant', 'stage': stage, 'content': '图片任务已提交。' if stage == 'images' else '本阶段结果已保存，请检查、修改并确认。', 'created_at': now()})
             touch(project, data)
     except Exception as error:
@@ -1028,7 +1053,7 @@ def process_creation_one(store, planner=None):
         with Session(store.engine) as session, session.begin():
             execution = session.get(CreationExecution, identifier)
             execution.status, execution.error, execution.updated_at, execution.lease_until = 'failed', message, now(), None
-            execution.output = json.dumps({'diagnostic': diagnostic, 'trace': trace}, ensure_ascii=False)
+            execution.output = json.dumps({**json.loads(execution.output), 'diagnostic': diagnostic, 'trace': trace}, ensure_ascii=False)
             if stage == 'analysis':
                 project = session.get(CreationProject, project_id, with_for_update=True)
                 data = json.loads(project.content)
