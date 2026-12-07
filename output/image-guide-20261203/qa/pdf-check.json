@@ -1,0 +1,82 @@
+{
+  "pages": 11,
+  "records": [
+    {
+      "page": 1,
+      "text_characters": 412,
+      "has_footer": true,
+      "has_number": true,
+      "images": 1
+    },
+    {
+      "page": 2,
+      "text_characters": 373,
+      "has_footer": true,
+      "has_number": true,
+      "images": 1
+    },
+    {
+      "page": 3,
+      "text_characters": 406,
+      "has_footer": true,
+      "has_number": true,
+      "images": 1
+    },
+    {
+      "page": 4,
+      "text_characters": 370,
+      "has_footer": true,
+      "has_number": true,
+      "images": 1
+    },
+    {
+      "page": 5,
+      "text_characters": 384,
+      "has_footer": true,
+      "has_number": true,
+      "images": 1
+    },
+    {
+      "page": 6,
+      "text_characters": 376,
+      "has_footer": true,
+      "has_number": true,
+      "images": 1
+    },
+    {
+      "page": 7,
+      "text_characters": 367,
+      "has_footer": true,
+      "has_number": true,
+      "images": 1
+    },
+    {
+      "page": 8,
+      "text_characters": 379,
+      "has_footer": true,
+      "has_number": true,
+      "images": 1
+    },
+    {
+      "page": 9,
+      "text_characters": 427,
+      "has_footer": true,
+      "has_number": true,
+      "images": 1
+    },
+    {
+      "page": 10,
+      "text_characters": 446,
+      "has_footer": true,
+      "has_number": true,
+      "images": 1
+    },
+    {
+      "page": 11,
+      "text_characters": 519,
+      "has_footer": true,
+      "has_number": true,
+      "images": 0
+    }
+  ]
+}

@@ -1,4 +1,4 @@
-"""Single API-process executor: ephemeral secrets never cross a database or file."""
+"""Image executor resolves private encrypted credentials only at execution time."""
 import json
 import time
 from threading import Thread, Event
@@ -8,7 +8,7 @@ from app.database import ImageJob, ImageConfiguration, UserAccount, AgentRun, Ag
 from app.image_jobs import artifact, now
 from app.image_provider import GenerationError
 from app.standard_image_executor import execute_cli
-from app.skill_image_workflow import prepare, review, identity_reference
+from app.skill_image_workflow import prepare, review, identity_reference, accept_final_prompt
 from app.image_scheduler import GLOBAL_IMAGE_LIMIT, eligible_image_jobs, lock_image_claims
 from app.admin_policy import MAX_WORKERS, QuotaExceeded, reserve_attempt
 
@@ -32,7 +32,22 @@ def process_standard_one(store, executor=execute_cli, preparer=None, reviewer=No
         selected = None
         for row in rows:
             profile = json.loads(row.execution_profile)
+            from app.image_purpose import resolved_shot_size
+            row.size = resolved_shot_size({'learning': {'image_type': profile.get('image_type', 'any')}}, row.size)
+            from app.task_skill_configuration import refresh_image_profile
+            profile = refresh_image_profile(store.engine, store.directory, row.owner_id, profile)
+            if row.size != 'default':
+                profile.setdefault('parameters', {})['size'] = row.size
+            row.execution_profile = json.dumps(profile, ensure_ascii=False)
             config = session.get(ImageConfiguration, row.config_id)
+            if config and not profile.get('verification') and config.image_model_name:
+                from app.task_model_configuration import bind_profile, same_connection
+                if config.owner == row.owner_id:
+                    current = store.get(row.owner_id)
+                    if current and same_connection(profile, current):
+                        profile = bind_profile(profile, current, image=True, size=row.size)
+                        row.execution_profile = json.dumps(profile, ensure_ascii=False)
+                        row.model_name, row.config_name = profile['model'], config.name
             if config is None or config.revision != profile['revision']:
                 row.status, row.message, row.updated_at = 'cancelled', '图片配置已改变，此排队项未调用服务商，请重新提交。', now()
                 continue
@@ -44,7 +59,7 @@ def process_standard_one(store, executor=execute_cli, preparer=None, reviewer=No
             key = store.key(row.config_id, profile['revision'])
             if key:
                 selected = row; break
-            message = '等待运行时密钥，请在个人模型配置中重新填写密钥。'
+            message = '此账号尚未保存模型密钥，请在个人模型配置中填写并保存一次。'
             if row.message != message: row.message = message
         if selected is None: return False
         row = selected
@@ -55,6 +70,7 @@ def process_standard_one(store, executor=execute_cli, preparer=None, reviewer=No
         owner = row.owner_id
         run_id = row.agent_run_id
     diagnostic, result, status = {}, {}, 'unknown'
+    attempts = []
     phase = 'prepare'
     try:
         directory = artifact(store.directory, identifier, 'result.png').parent
@@ -81,9 +97,18 @@ def process_standard_one(store, executor=execute_cli, preparer=None, reviewer=No
                 profile['revision_prepared'] = True
             else:
                 prompt = (preparer or prepare)(store, owner, profile, directory, requirements, reference)
+            profile.pop('skill_refresh_required', None)
             with Session(store.engine) as session, session.begin():
                 session.execute(update(ImageJob).where(ImageJob.id == identifier)
                                 .values(prompt=prompt, execution_profile=json.dumps(profile,ensure_ascii=False), message='制作方案已准备，正在调用图片接口', updated_at=now()))
+        if profile.get('prepared_by_agent') or profile.get('revision_prepared'):
+            prompt = accept_final_prompt(profile, directory, prompt, reference)
+            profile.pop('skill_refresh_required', None)
+            profile['prompt_execution_mode'] = 'confirmed_prompt'
+            with Session(store.engine) as session, session.begin():
+                session.execute(update(ImageJob).where(ImageJob.id == identifier).values(
+                    execution_profile=json.dumps(profile, ensure_ascii=False),
+                    message='正在按已确认的最终提示词调用图片接口', updated_at=now()))
         phase = 'image'
         if run_id:
             with Session(store.engine) as session, session.begin():
@@ -127,15 +152,16 @@ def process_standard_one(store, executor=execute_cli, preparer=None, reviewer=No
         if profile.get('skill_execution'):
             result['skill_execution'] = profile['skill_execution']
         status, message = 'succeeded', '原生图片和预览已保存，等待人工检查。'
-        if apply_skill or is_revision or profile.get('review_model'):
+        if profile.get('skill_workflow') or is_revision or profile.get('review_model'):
             # A failed review never erases an image that has already been paid for.
-            result['skill_workflow'] = profile['skill_workflow']
+            result['skill_workflow'] = profile.get('skill_workflow', {})
             try:
-                review_reference = reference[0] if isinstance(reference, list) else reference
+                from app.visual_quality import product_review_reference
+                review_reference = (reference[0] if isinstance(reference, list) else reference) if profile.get('revision_context') else product_review_reference(reference, profile.get('reference_manifest', []))
                 checked = (reviewer or review)(store, owner, directory,
                     profile.get('revision_context', {}).get('user_instruction', requirements), prompt,
                     review_reference if profile.get('revision_context') else identity_reference(store, profile, review_reference),
-                    **({'profile': profile} if profile.get('review_model') else {}))
+                    **({'profile': profile} if profile.get('review_model') or reviewer is None else {}))
                 if isinstance(reference, list): checked['compared_reference_count'] = 1
             except Exception:
                 checked = {'status': 'uncertain', 'summary': '质检执行中断，待人工审核。', 'checks': [],
@@ -154,8 +180,15 @@ def process_standard_one(store, executor=execute_cli, preparer=None, reviewer=No
         if phase == 'prepare' and not diagnostic:
             diagnostic = {'method': '', 'path': '', 'http_status': None, 'error_type': 'skill_preparation',
                           'provider_message': message, 'recorded_at': now()}
-    except Exception:
-        message = '执行中断或结果无法确认，请核对已有文件和服务商记录；未重试。'
+    except Exception as error:
+        if phase == 'prepare':
+            status, message = 'failed', '参考图或制作方案准备失败，未提交生图；请联系管理员检查任务记录。'
+            # Record only the exception class: exception text can contain credentials.
+            diagnostic = {'phase': phase, 'method': '', 'path': '', 'http_status': None,
+                          'error_type': 'skill_preparation', 'exception_type': type(error).__name__,
+                          'provider_message': message, 'recorded_at': now()}
+        else:
+            message = '执行中断或结果无法确认，请核对已有文件和服务商记录；未重试。'
     for filename in ('skill-workflow.json', 'skill-read-log.json'):
         record = directory / filename
         if record.is_file():

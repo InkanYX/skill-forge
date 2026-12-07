@@ -28,6 +28,14 @@ def main():
                 from app.market_insights import MarketQuery
                 counts['market_queries'] = session.scalar(select(func.count()).select_from(MarketQuery).where(
                     MarketQuery.status.in_(('queued', 'running'))))
+            if inspect(engine).has_table('keyword_pages'):
+                from app.keyword_rankings import KeywordPage
+                counts['keyword_pages'] = session.scalar(select(func.count()).select_from(KeywordPage).where(
+                    KeywordPage.status.in_(('queued', 'running'))))
+            if inspect(engine).has_table('keyword_trends'):
+                from app.keyword_trends import KeywordTrend
+                counts['keyword_trends'] = session.scalar(select(func.count()).select_from(KeywordTrend).where(
+                    KeywordTrend.status.in_(('queued', 'running'))))
         print(json.dumps({"active_or_queued": counts}))
         return 1 if any(counts.values()) else 0
     finally:

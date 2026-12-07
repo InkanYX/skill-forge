@@ -32,8 +32,7 @@ def test_model_extra_references_cannot_change_confirmed_materials(project_setup,
     def planner(*args, **kwargs):
         schema = args[5]['output_schema']
         assert 'reference_ids' not in json.dumps(schema)
-        current = args[5]['prompt_generation']['current_shot_id']
-        return json.dumps({'prompts': [item for item in raw['prompts'] if item['shot_id'] == current]}), {'used_skills':[], 'files':[]}
+        return json.dumps(raw), {'used_skills':[], 'files':[]}
     monkeypatch.setattr('app.skill_agent.plan_with_skills', planner)
     result = client.post('/api/creation-projects/'+project['id']+'/stages/prompts', json={
         'revision':project['revision'], 'request_id':str(uuid4())})
@@ -46,4 +45,4 @@ def test_model_extra_references_cannot_change_confirmed_materials(project_setup,
     assert [p['reference_ids'] for p in prompts] == [s['reference_ids'] for s in shots]
     assert not saved['documents']['prompts']['confirmed_at']
     recorded = directory/'creation-projects'/project['id']/'executions'/execution['id']/'planning-response.txt'
-    assert json.loads(recorded.read_text(encoding='utf-8')) == {'prompts': prompts}
+    assert json.loads(recorded.read_text(encoding='utf-8')) == raw

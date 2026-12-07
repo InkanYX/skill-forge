@@ -1,7 +1,21 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {productionProgress,projectDestination,projectStatus} from '../src/projectProgress.mjs';
+import {productionProgress,projectDestination,projectStatus,unsubmittedShotIds} from '../src/projectProgress.mjs';
 const base={id:'plan',kind:'plan',busy:false,documents:{brief:{confirmed_at:null},prompts:null},images:[],batches:[]};
+test('approved sample returns to unfinished planning despite historical images',()=>{
+  const anchored={...base,style_anchor:{job_id:'ok'},images:[{id:'ok',status:'succeeded'}]};
+  assert.equal(projectDestination(anchored),'#/planning?project=plan&stage=brief');
+  assert.equal(projectStatus(anchored).label,'样图已认可 · 待完善图需');
+  assert.equal(projectDestination({...anchored,documents:{brief:{confirmed_at:'now'}}}),'#/planning?project=plan&stage=prompts');
+});
+test('continuation selects new slots without repeating paid, failed or uncertain jobs',()=>{
+  const project={...base,documents:{prompts:{content:{prompts:['sample','failed','unknown','new'].map(shot_id=>({shot_id}))}}},
+    images:[{id:'1',status:'succeeded'},{id:'2',status:'failed'},{id:'3',status:'unknown'}],
+    batches:[{job_ids:['1','2','3'],shot_ids:['sample','failed','unknown']}]};
+  assert.deepEqual(unsubmittedShotIds(project),['new']);
+  const sampleOnly={...project,documents:{prompts:{...project.documents.prompts,confirmed_at:'now'}},images:[{id:'1',status:'succeeded'}],batches:[{job_ids:['1'],shot_ids:['sample']}]};
+  assert.equal(projectStatus(sampleOnly).label,'待生图 · 3 张尚未生成');
+});
 test('next destination follows confirmed content instead of the old stage flag',()=>{
   assert.equal(projectDestination({...base,stage:'images'}),'#/planning?project=plan&stage=brief');
   assert.equal(projectDestination({...base,documents:{brief:{confirmed_at:'now'}}}),'#/planning?project=plan&stage=prompts');

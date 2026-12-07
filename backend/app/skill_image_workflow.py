@@ -10,9 +10,17 @@ from fastapi import HTTPException
 from pydantic import BaseModel, Field, ValidationError
 
 from app.agent_review import REVIEW_INSTRUCTIONS, parse_review
-from app.agent_tools import lint_prompt
+from app.agent_tools import lint_prompt, unfilled_prompt_variables
 from app.creation_skills import skill_context
 from app.image_provider import GenerationError
+
+
+FINAL_PROMPT_POLICY = (
+    '当前处于生图执行阶段，以本次提交的最终提示词为画面要求的最高优先级。'
+    '参考图的视觉观察、产品资料、历史图需和 Skill 只辅助补足未指定内容，不能推翻最终提示词明确指定的颜色、结构、道具、场景和构图。'
+    '出现参考图与最终提示词冲突时，按最终提示词执行；冲突可作为提示记录，不得仅因此返回 needs_input、要求再次授权或阻止生图。'
+    '仍须把实际参考图用于 edit，不得改为无参考重画；不要把提示词要求或视觉推测描述为已经证实的产品规格。'
+)
 
 
 class PreparedPrompt(BaseModel):
@@ -41,17 +49,44 @@ def read_cache(path):
 
 def apply_rules(directory, snapshot, context, files, prompt, explanation):
     """Image-only models still receive the chosen skill; no text capability is assumed."""
-    final = prompt + '\n\n本次适用的制作规范（用户明确要求优先，接口模型和参数由用户配置）：\n' + context
+    final = prompt + '\n\n本次适用的制作规范（用户明确要求优先，接口模型和参数由用户配置）：\n' + context + '\n\n' + FINAL_PROMPT_POLICY
     (directory / 'skill-workflow.json').write_text(json.dumps({'skill': snapshot, 'prompt': final,
         'input_prompt': prompt, 'files': files, 'planning_method': 'rules',
-        'planning_note': explanation, 'text_model': ''}, ensure_ascii=False, indent=2), encoding='utf-8')
+        'planning_note': explanation, 'prompt_priority': 'final_prompt_first',
+        'text_model': ''}, ensure_ascii=False, indent=2), encoding='utf-8')
     return final
 
 
-def prepare(store, owner, profile: dict, directory: Path, prompt: str, reference: bytes | None) -> str:
+def accept_final_prompt(profile, directory: Path, prompt: str, reference) -> str:
+    """Validate executable inputs only; never plan or rewrite a confirmed prompt."""
+    if not prompt.strip():
+        raise GenerationError('最终提示词为空，未提交生图。')
+    references = reference if isinstance(reference, list) else [reference] if reference is not None else []
+    if any(not isinstance(item, bytes) or not item for item in references):
+        raise GenerationError('参考图内容缺失或格式无效，未提交生图。')
+    placeholders = unfilled_prompt_variables(prompt)
+    if placeholders:
+        raise GenerationError('最终提示词仍有未填写内容：' + ', '.join(placeholders[:8]) + '；未提交生图。')
+    directory.mkdir(parents=True, exist_ok=True)
+    (directory / 'input-prompt.txt').write_text(prompt, encoding='utf-8')
+    record = {'method': 'confirmed_prompt', 'prompt_priority': 'submitted_final_prompt',
+              'prompt_sha256': hashlib.sha256(prompt.encode('utf-8')).hexdigest(),
+              'reference_sha256s': [hashlib.sha256(item).hexdigest() for item in references],
+              'planning_repeated': False, 'skill_refresh_deferred_to_planning': bool(
+                  profile.get('skill_refresh_required') or profile.get('skill_update_after_confirmation'))}
+    (directory / 'final-prompt-execution.json').write_text(json.dumps(record, ensure_ascii=False, indent=2), encoding='utf-8')
+    return prompt
+
+
+def prepare(store, owner, profile: dict, directory: Path, prompt: str, reference: bytes | list[bytes] | None) -> str:
+    if profile.get('prepared_by_agent'):
+        return accept_final_prompt(profile, directory, prompt, reference)
     # Lazy import keeps the image queue and agent tools on the same adapters.
     from app.agent_runtime import _chat, _vision, AgentError
     snapshot = profile['skill_workflow']
+    from app.task_skill_configuration import POLICY_REVISION, CURRENT_SKILL_RULES
+    if profile.get('skill_refresh_required'):
+        prompt += '\n\n' + CURRENT_SKILL_RULES
     experiences = profile.get('drawing_experience', {}).get('direct', [])
     if experiences:
         prompt += '\n\n人工确认的产品作图经验（仅适用于本次用途，不是产品事实，不覆盖本轮明确要求）：\n' + '\n'.join(item['guidance'] for item in experiences)
@@ -66,8 +101,13 @@ def prepare(store, owner, profile: dict, directory: Path, prompt: str, reference
     if unified and not connection.get('planning_model_name') and connection.get('capabilities', {}).get('text', {}).get('state') != 'supported':
         context, files = skill_context(store.directory, snapshot)
         return apply_rules(directory, snapshot, context, files, prompt, '文字辅助尚未确认可用，直接应用制作规范；普通文字调用入口仍可使用和验证。')
-    reference_hash = hashlib.sha256(reference).hexdigest() if reference else None
-    identity = identity_reference(store, profile, reference)
+    references = reference if isinstance(reference, list) else [reference] if reference is not None else []
+    if any(not isinstance(item, bytes) or not item for item in references):
+        raise GenerationError('参考图内容缺失或格式无效，未提交生图。')
+    reference_hashes = [hashlib.sha256(item).hexdigest() for item in references]
+    reference_hash = (reference_hashes[0] if len(reference_hashes) == 1 else
+                      hashlib.sha256(json.dumps(reference_hashes).encode()).hexdigest() if reference_hashes else None)
+    identity = identity_reference(store, profile, references[0] if references else None)
     identity_hash = hashlib.sha256(identity).hexdigest() if identity else None
     observations = ''
     vision_model = ''
@@ -77,7 +117,7 @@ def prepare(store, owner, profile: dict, directory: Path, prompt: str, reference
         pass
     cache = store.directory / 'creation-cache' / hashlib.sha256(str(owner).encode()).hexdigest()
     cache.mkdir(parents=True, exist_ok=True)
-    fingerprint = json.dumps([2, prompt, profile.get('conversation_context'), reference_hash, identity_hash, snapshot, base_url, model,
+    fingerprint = json.dumps([POLICY_REVISION, FINAL_PROMPT_POLICY, prompt, profile.get('conversation_context'), reference_hash, identity_hash, snapshot, base_url, model,
                               profile['id'], profile['revision'], vision_model, store.parameters(owner, 'text'), store.parameters(owner, 'vision')], sort_keys=True, ensure_ascii=False)
     cache_path = cache / f'{hashlib.sha256(fingerprint.encode()).hexdigest()}.json'
     context_cache = cache_path.with_suffix('.md')
@@ -97,9 +137,16 @@ def prepare(store, owner, profile: dict, directory: Path, prompt: str, reference
                 observations = analyzed.get('observations', '') if analyzed else ''
                 if not observations:
                     try:
-                        observations = _vision(vision_url, vision_key, vision_model, reference,
-                            '分析待制作素材的可见结构、部件数量、颜色、连接关系与不能确认的细节。有产品身份参考图时优先核对，不能把错误生成的结构当成原产品事实。不要编造尺寸、认证或性能。',
-                            reference=identity if identity_hash != reference_hash else None, parameters=store.parameters(owner, 'vision'))[:12000]
+                        analyses = []
+                        for index, picture in enumerate(references):
+                            analysis = _vision(vision_url, vision_key, vision_model, picture,
+                                f'当前为第 {index + 1}/{len(references)} 张参考图。分析待制作素材的可见结构、部件数量、颜色、连接关系与不能确认的细节。有产品身份参考图时优先核对，不能把错误生成的结构当成原产品事实。不要编造尺寸、认证或性能。',
+                                reference=identity if identity_hash != reference_hashes[index] else None,
+                                parameters=store.parameters(owner, 'vision'))
+                            if not analysis.strip():
+                                raise GenerationError(f'第 {index + 1} 张参考图分析未返回内容，未提交图片。')
+                            analyses.append(f'参考图 {index + 1}：{analysis[:max(1, 12000 // len(references))]}')
+                        observations = '\n'.join(analyses)
                     except AgentError as error:
                         if not unified: raise
                         from app.model_capabilities import evidence, save_evidence
@@ -120,7 +167,9 @@ def prepare(store, owner, profile: dict, directory: Path, prompt: str, reference
                     '完成文件读取和策划后，最终只返回 JSON：{"status":"ready|needs_input","prompt":"完整提示词","explanation":"需要补充时说明"}。'
                     '缺少必须确认的事实时用 needs_input；不要编造。')
             brief = {'requirements': prompt,
+                    'final_prompt_authoritative': True,
                     'purpose': snapshot['purpose'], 'has_edit_reference': reference is not None,
+                    'reference_count': len(references), 'reference_manifest': profile.get('reference_manifest', []),
                     'conversation': profile.get('conversation_context'),
                     'request_parameters': profile.get('parameters', {}),
                     'reference_observations': observations or '无自动视觉观察，不能推测图片中未确认的信息。'}
@@ -150,7 +199,9 @@ def prepare(store, owner, profile: dict, directory: Path, prompt: str, reference
             (directory / 'prompt-checks.json').write_text(json.dumps(checks, ensure_ascii=False), encoding='utf-8')
             raise GenerationError('提示词检查未通过：' + '；'.join(item['message'] for item in checks if item['severity'] == 'error'))
         document = {'skill': snapshot, 'prompt': final_prompt, 'input_prompt': prompt, **reading,
-                    'reference_sha256': reference_hash, 'reference_observations': observations,
+                    'prompt_priority': 'final_prompt_first',
+                    'preparation_note': prepared.explanation,
+                    'reference_sha256': reference_hash, 'reference_sha256s': reference_hashes, 'reference_observations': observations,
                     'text_model': model, 'prompt_checks': checks}
         shutil.copyfile(directory / 'skill-context.md', context_cache)
         cache_path.write_text(json.dumps(document, ensure_ascii=False), encoding='utf-8')
@@ -161,7 +212,7 @@ def prepare(store, owner, profile: dict, directory: Path, prompt: str, reference
 def review(store, owner, directory: Path, requirements: str, prompt: str, reference: bytes | None, profile=None) -> dict:
     from app.agent_runtime import _vision, AgentError
     try:
-        if profile:
+        if profile and profile.get('review_model'):
             url, key, model = profile['base_url'], store.key(profile['id'], profile['revision']), profile['review_model']
             if not key: raise HTTPException(409, '运行时密钥已失效。')
         else:
@@ -174,23 +225,30 @@ def review(store, owner, directory: Path, requirements: str, prompt: str, refere
     try:
         image = (directory / 'preview.jpg') if (directory / 'preview.jpg').is_file() else directory / 'result.png'
         revision = bool(profile and profile.get('revision_context'))
+        require_visual = bool(profile and not revision and profile.get('visual_concept'))
         direction = profile.get('visual_style') if profile and not revision else None
         shot_design = profile.get('shot_design') if profile and not revision else None
         main_image = bool(profile and not revision and profile.get('shot_role') == 'main-image')
         style_review = ('\n本次确认的视觉规范：' + json.dumps(direction, ensure_ascii=False)
             + ('\n按主图职责检查适用的风格与构图。' if main_image else '\n逐项检查风格、构图、文字密度与可读性；单图不能证明整套构图有变化，标记该项需整套人工检查。')) if direction else ''
         if main_image:
-            style_review += '\n图型优先：本图是 Listing 商品套图主图，仅检查产品完整展示、结构保真、构图与光影；不得要求增加广告文案或套用附图/A+文字排版。新增标题、卖点、图标、徽章、水印、边框、人物和非售卖道具应标记返工；产品本身已有真实标识保留。背景依确认图需，不强制白底。'
+            style_review += '\n图型优先：本图是 Listing 商品套图主图，检查产品完整展示、结构保真、场景美感、用途适配、构图与光影；不得要求增加文案或套用附图/A+排版。文字、图标、徽章、水印、边框、人物（含倒影剪影）及第三方品牌应标记返工；用途适配、尺度合理且从属于产品的无品牌车辆、家具和陈设允许存在，不因非售卖道具本身判错，不暗示包含物。原有标识优先机位避开，不伪造品牌。背景对照已确认图需，不把新版默认场景强加给历史白底图或局部编辑。'
         if shot_design:
             style_review += '\n逐项对照本张已确认设计：' + json.dumps(shot_design, ensure_ascii=False) + '\n分别检查构图占比、景别机位、层次、光线、文字位置及风格辨识度；偏离时明确指出，不以提示词中出现风格名当作通过依据。不能从像素确认的项目标记 uncertain。'
+        if profile and not revision and profile.get('visual_concept'):
+            style_review += '\n本张画面创意与具体审美风险：' + json.dumps(profile['visual_concept'], ensure_ascii=False) + '\n结合实际提示词检查焦点、场景布置和已确认的避错目标；给出具体可执行的返工方向。'
+            style_review += ('\n返回JSON还必须提供 visual_checks 数组，逐项覆盖 scene（场景美感与用途）、composition（焦点和空间）、'
+                'content（内容和证据价值）、style（风格与排版）。每项包含 item、status(passed/rework/uncertain)、detail。'
+                'detail 写实际观察与具体修改建议，不以提示词出现关键词判为通过；不适用场景或文字时说明对应的背景/证据组织。')
         instructions = ('按用户本次要求与实际编辑提示词检查修改是否完成、是否误改无关内容；本次要求高于旧图需和风格规范。'
             '不要以缺少精确尺寸或与旧版构图不同判为失败。只返回 JSON：'
             'checks 必须覆盖 structure、quantity、proportion、material、color、text、lighting、requirements 八项，不适用时说明。'
             '{"status":"passed|rework|uncertain","summary":"说明","checks":[{"item":"检查项","status":"passed|rework|uncertain","detail":"依据"}]}。') if revision else REVIEW_INSTRUCTIONS
-        raw = _vision(url, key, model, image.read_bytes(), instructions
+        raw = _vision(url, key, model, image.read_bytes(), instructions + '\n' + FINAL_PROMPT_POLICY
+                      + '\n质检以实际提示词的明确要求为准；按要求改变的特征不算与参考图不一致的错误。'
                       + '\n用户制作要求：' + requirements + '\n实际提示词：' + prompt + style_review, reference=reference,
-                      parameters=profile.get('review_parameters', {}) if profile else store.parameters(owner, 'vision'))
-        result = {**parse_review(raw), 'method': 'vision', 'model': model,
+                      parameters=profile.get('review_parameters', {}) if profile and profile.get('review_model') else store.parameters(owner, 'vision'))
+        result = {**parse_review(raw, require_visual=require_visual), 'method': 'vision', 'model': model,
                   'compared_reference': reference is not None}
     except (AgentError, GenerationError, OSError) as error:
         raw = getattr(error, 'message', '质检执行失败，请人工检查已有原图。')

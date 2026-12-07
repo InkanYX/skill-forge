@@ -31,7 +31,7 @@ def test_modes_keep_facts_and_treat_old_drafts_differently(project_setup,mode):
         payload=json.loads(session.get(CreationExecution,identifier).input)
         assert payload['previous']['analysis']==project['documents']['analysis']['content']
         assert payload['content_planning']['mode']==mode
-        assert payload['content_planning']['history']==[]
+        assert bool(payload['content_planning']['history']) == (mode != 'optimize')
         assert len(payload['materials'])==2
         if mode=='optimize':assert payload['current_draft']==project['documents']['brief']['content']
         else:
@@ -58,7 +58,7 @@ def test_invalid_modes_and_missing_direction_do_not_queue(project_setup):
     with Session(engine) as session:assert not list(session.scalars(select(CreationExecution)))
 
 
-def test_new_plan_never_reads_sibling_or_foreign_plan_history(project_setup):
+def test_new_plan_compares_only_own_same_product_summaries(project_setup):
     client,_,engine,_,_=project_setup;source=product(project_setup)
     a=plan(client,source).json();b=plan(client,source,title='第二套').json()
     a=edit(client,a,'brief',{'shots':[{'id':'a','name':'SIBLING-PLAN-SENTINEL','content':'结构实证'}]})
@@ -71,12 +71,12 @@ def test_new_plan_never_reads_sibling_or_foreign_plan_history(project_setup):
         session.add(CreationDocument(id=str(uuid4()),project_id=other_id,stage='brief',version=1,content=json.dumps({'shots':[{'id':'other','name':'OTHER','content':'OTHER'}]}),created_at=now()))
     with Session(engine) as session:
         summaries=history_for(session,session.get(CreationProject,b['id']))
-        assert summaries==[]
+        assert [item['project_id'] for item in summaries] == [a['id']]
     identifier,response=queue(client,b,brief_mode='replan');assert response.status_code==202,response.text
     with Session(engine) as session:
         text=session.get(CreationExecution,identifier).input
         assert foreign_id not in text and foreign_doc not in text and other_id not in text
-        assert a['documents']['brief']['id'] not in text and 'SIBLING-PLAN-SENTINEL' not in text
+        assert a['documents']['brief']['id'] in text and 'SIBLING-PLAN-SENTINEL' in text
         assert json.loads(text)['drawing_experience']['brief']==[]
 
 
@@ -89,25 +89,25 @@ def comparison_payload(old,mode='replan'):
         'mode':mode,'label':mode,'direction':'','history':[{'project_id':'p','project_title':'历史方案','document_id':'d','version':1,'shots':old}]}}
 
 
-def test_old_payload_history_is_ignored_and_listing_main_is_preserved():
+def test_history_checks_content_positions_and_listing_main_is_preserved():
     original=[shot('main','完整展示产品'),shot('shade','庭院遮阳覆盖'),shot('height','立柱调高按钮')]
     renamed=[{**s,'name':'全新标题'} for s in original]
     report=review_plan(comparison_payload(original),{'shots':renamed})
     assert report['protected_slots']==[1]
-    assert report['comparisons']==[] and not report['warnings']
-    assert report['isolated'] and report['history_count']==0
+    assert report['comparisons'][0]['same_slots']==[2,3] and report['warnings']
+    assert not report['isolated'] and report['history_count']==1
     reordered=[original[0],original[2],original[1]]
     report=review_plan(comparison_payload(original),{'shots':reordered})
-    assert report['comparisons']==[] and not report['warnings']
+    assert report['comparisons'][0]['same_slots']==[] and not report['warnings']
     report=review_plan(comparison_payload(original,'optimize'),{'shots':original})
     assert not report['warnings']
 
 
-def test_aplus_does_not_compare_old_modules():
+def test_aplus_compares_all_modules_without_listing_main_exclusion():
     original=[shot('hero','庭院遮阳覆盖')];payload=comparison_payload(original)
     payload['settings']={'goal':'Premium A+'}
     report=review_plan(payload,{'shots':original})
-    assert report['protected_slots']==[] and report['comparisons']==[]
+    assert report['protected_slots']==[] and report['comparisons'][0]['same_slots']==[1]
     payload['content_planning']['history']=[]
     report=review_plan(payload,{'shots':original})
     assert report['history_count']==0 and not report['warnings']
@@ -140,7 +140,7 @@ def test_real_planner_receives_mode_and_saves_review_without_generating_images(p
         execution=session.get(CreationExecution,identifier)
         assert execution.status=='succeeded',execution.error
         report=json.loads(execution.output)['trace']['brief_planning']
-        assert report['isolated'] and not report['warnings'] and report['summary']=='改为以结构证据与使用步骤为主线。'
+        assert not report['isolated'] and report['summary']=='改为以结构证据与使用步骤为主线。'
         assert not list(session.scalars(select(ImageJob)))
 
 

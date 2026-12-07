@@ -2,11 +2,12 @@
 name: premium-product-image-workflow
 description: "Plan, generate, edit and review faithful ecommerce product images, complete Listing sets and Amazon A+ content. Includes evidence-backed copy, visual direction, scene templates and project resume. Use for 商品图、主图、套图、A+、手机端适配、换风格、局部修改、继续出图 and public competitor visual research. Not for PPC optimization or unrelated image art."
 metadata:
-  version: "2.6.0"
+  version: "2.8.0"
   required_references:
     - references/campaign-style.md
     - references/aplus-scene-editorial.md
     - references/listing-scene-editorial.md
+    - references/visual-art-direction.md
 ---
 
 # 高保真商品图工作流 · 整合版
@@ -15,16 +16,17 @@ metadata:
 
 ## 制作基准
 
-- 商品套图策划、逐张提示词与修图必须读取 [套图场景与证据编排](references/listing-scene-editorial.md)，主图只展示产品，附图按购买问题独立设计；沉浸场景、结构证据、尺寸、对照和步骤各有职责，不照搬 A+ 横幅与文案英雄图。
+- 商品套图策划、逐张提示词与修图必须读取 [套图场景与证据编排](references/listing-scene-editorial.md) 和 [视觉导演与验收](references/visual-art-direction.md)。首图默认漂亮的真实使用场景，附图按购买问题独立设计；结构证据、尺寸、对照和步骤各有职责，不照搬 A+ 横幅与文案英雄图。
 
 - A+ 策划、逐图提示词、纠错与手机重排，必须读取 [场景画册方法](references/aplus-scene-editorial.md)：以购买问题分配模块、按职责变化构图、以原件纠正比例与遮挡，手机从最新认可版独立重排。Listing 仅借鉴适用方法，不继承 A+ 首图的文字排版；示例浅色字与细金线仅在选用该样式时应用。
 
 - 每次使用本技能，先完整读取 [套图风格](references/campaign-style.md)，包括逐张独立编写提示词时；不要仅凭入口摘要或提示词示例决定视觉方向。支持 required_references 的运行器应随入口注入该文档并记录实际加载；其他运行器需主动读取。单次任务内已完整加载时无需重复读取。
 - 套图统一品牌语言与修图质感，各图依据职责变化构图和信息组织；不默认采用示例的配色、暖白底、顶部标题带或等分卡片。用户已确认的方向优先。
+- 网站逐张图需使用 visual_concept 明确购买感受、视觉焦点、环境布置、参考角色和具体审美风险；产品实拍锁定身份，不默认复刻实拍机位。图需确认后再编写精简英文执行提示词，设计解释与整套流程留在策划记录，不重复注入每张提示词。具体执行见 [视觉导演与验收](references/visual-art-direction.md)。
 
-- 优先级：同一可售 SKU → 结构与比例 → 颜色/材质外观/包含物 → 构图 → 已确认卖点 → 光影 → 装饰。结构变体标记为改款，不冒充原 SKU。
+- 同一可售 SKU、结构比例、颜色材质和已确认事实是硬边界；在此范围内，场景美感与第一眼吸引力是首要视觉目标，构图、光影和信息表达共同服务它。结构变体标记为改款，不冒充原 SKU。
 - A 级可见外观、已确认 B 级资料可以使用；按用户偏好主动从照片推测材质与可能性能，读 [照片推测卖点](references/photo-inferred-selling-points.md)，提出候选与展示方案，注明依据和置信度。推测与确认事实分开；不凭照片编造尺寸、材质牌号、性能等级、认证、包含物、安装时间或服务承诺。
-- 有商品参考图时优先编辑。先区分 Listing 套图与 A+：商品套图首张主图只完整展示同一可售 SKU，无新增标题、卖点、文字、图标、徽章、水印、边框、人物或非售卖道具；保留产品本身真实已有标识。背景按确认图需，用户选择非白底/场景时不强制白底；白底上架槽位另按该槽位复核。主图不继承附图/A+的文案排版与装饰模块。附图和 A+ 默认直接生成含逐字文案与排版的完整成品，A+首张可为带文案的场景英雄图；用户明确要求底图或设计师交接时才切换，不静默改成后期叠字。
+- 有商品参考图时优先编辑。Listing 首图默认适配产品实际用途的美观场景，完整呈现同一可售 SKU；允许用途适配、尺度真实且从属于产品的无品牌车辆、家具或陈设，不暗示包含物。禁止可读文字、图形装饰、人物（含倒影与剪影）及第三方品牌/IP；原有标识通过合理机位避开，不伪造或替换品牌。细则与场景示例见 [视觉导演与验收](references/visual-art-direction.md)。明确指定白底时才用白底，实际上架槽位另行复核。主图不继承附图/A+的文案模块；附图和 A+ 默认直接生成含逐字文案与排版的完整成品。用户明确要求底图或设计师交接时才切换。
 - 一图一个主要购买主题，不等于只放一个零件或一句收益。用户要求内容丰富时，按 [内容充实与辅助视图](references/content-depth-and-supporting-visuals.md) 组合相关子卖点、局部证据、状态对照与图形；弱细节合并，避免大标题加单一零件撑一整张。
 - 生成、技术检查、人工视觉验收、导出分别记录。P0/P1 未关闭不可作为最终成品；自动工具不能认证 SKU、隐藏结构或当前平台政策。
 - 用户要求与已有项目选择优先。复用已知名称、平台、语言、供应商、上传范围和风格；只询问会实质改变结果的缺口。授权不扩展到无关素材、新接收方或新用途。
@@ -52,8 +54,8 @@ metadata:
 3. **卖点提炼。** 新品策划、卖点改写与完整套图先读 [卖点提炼](references/selling-point-extraction.md) 和 [策略与文案](references/campaign-strategy.md)。从原始资料建立候选池，完成特征→优势→买家收益→证据，比较购买相关性、差异性和可视化方式；交付主卖点、辅助卖点、规格信息及淘汰理由。不能仅把参数换成形容词。输入齐全且任务需要时进行公开研究；缺输入或访问受阻时继续可支持部分，竞品仅证明市场诉求，不证明本品性能。
 4. **图序与风格。** 读 [卖点到分镜](references/selling-point-storyboard.md)，把已通过的 point_id 分配到逐图制作卡。Listing 默认参考7图；“模板1”采用原九图规范；A+依实际模块和请求数量。每张一个主要购买主题，可用多个相关子卖点共同支撑；按内容价值分配图位，弱细节并入综合主题。统一品牌语言，场景和版式按职责变化；同一卖点复用须新增证据或决策信息。平台/品类与本地化按需读 [适配规则](references/market-category-adaptation.md)。
 5. **排版与提示词。** 图序先按 [套图规划](references/image-set-planning.md) 匹配购买决策，制作卡按 [排版设计](references/layout-design.md) 明确区域、视觉层级和移动端适配，再按 [十段式规范](references/prompt-writing-standard.md) 与 [提示词编排](references/prompt-composition.md) 转成实际调用。保存实际提示词原文。运行 `scripts/lint_product_prompt.py --input <提示词> --route finished-image --report <报告>`，主图用 `main-image`；修复 error、复核 warning。局部编辑首句为 `Edit only ...`。
-6. **出图。** 先读 [统一出图配置](references/generation-profile.md)，使用实际支持且已选定的接口、模型和编辑能力。单图参考是项目偏好，不推断所有网关都只支持一图。新套图先建立可用风格锚点，再完成其余图；不机械逐张确认。
-7. **验收与交付。** 按 [质量闸门](references/quality-gate.md) 对照结构、材质外观、光影、文案、数字、引线与可读性；用原 `scripts/generate_reference_comparison.py` 辅助记录。一次修复一个主要缺陷。仅 P0/P1 关闭的版本进入 `06_final/`；附提示词、实际尺寸、参考角色、验收和未知项。
+6. **出图。** 先读 [统一出图配置](references/generation-profile.md)，使用实际支持且已选定的接口、模型和编辑能力。建议先选代表性场景图，必要时再选信息图验证方向；用户明确整批生成时尊重其选择。只有实际认可的成图才作为风格锚点，产品原件仍控制结构；不机械逐张确认，不自动付费返工。
+7. **验收与交付。** 按 [质量闸门](references/quality-gate.md) 检查产品、场景美感、构图层次、内容证据与排版。失败项写具体修正方法，保留原生图并另存版本；生成完成、自动质检、用户认可分别记录。仅 P0/P1 关闭的版本进入 `06_final/`；附提示词、实际尺寸、参考角色、验收和未知项。
 
 ## 工具与恢复
 

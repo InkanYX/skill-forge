@@ -40,7 +40,7 @@ def test_english_contract_survives_save_and_keeps_actual_copy_language():
     prompt = result['prompts'][0]['prompt']
     assert not has_untranslated_instructions(prompt, original['copy'])
     assert 'Low angle wide establishing shot.' in prompt
-    assert 'Product-only main image: no added text, icons' in prompt
+    assert 'Scene-first main image: no readable text, icons' in prompt
     assert '低机位' not in prompt and chosen['rules'] not in prompt
     assert 'visual_design' not in result['prompts'][0]
     # Saving/confirming must reuse the translated block, not append Chinese again.
@@ -111,7 +111,7 @@ def test_generated_english_contract_is_confirmed_and_inherits_references(project
     assert process_creation_one(store)
     saved = client.get(root).json()
     assert saved['executions'][-1]['status'] == 'succeeded', saved['executions'][-1]
-    assert len(seen) == len(brief['shots'])
+    assert len(seen) == 1
     for entry, source in zip(saved['documents']['prompts']['content']['prompts'], brief['shots']):
         assert not has_untranslated_instructions(entry['prompt'])
         assert entry['reference_ids'] == source['reference_ids']

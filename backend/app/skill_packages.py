@@ -632,7 +632,12 @@ def build_skill_router(engine, directory: Path) -> APIRouter:
                 raise HTTPException(404, '技能版本不存在。')
             row.current_version_id = version.id
             row.updated_at = now()
-            return package_view(session, row)
+            result = package_view(session, row)
+            builtin = row.source == 'builtin'
+        if builtin:
+            from app.task_skill_configuration import sync_builtin_tasks
+            sync_builtin_tasks(engine, directory)
+        return result
 
     @router.get('/{skill_id}/versions/{version_id}/files')
     def list_files(skill_id: UUID, version_id: UUID):

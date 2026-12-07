@@ -1,6 +1,6 @@
 import { useEffect, useRef } from 'react';
 import type { Project } from './creationProjectApi';
-import { productionProgress } from './projectProgress.mjs';
+import { productionProgress, unsubmittedShotIds } from './projectProgress.mjs';
 
 type Step = 'materials'|'analysis'|'brief'|'prompts'|'images';
 const steps: {id:Step;title:string}[] = [
@@ -17,6 +17,7 @@ const descriptions: Record<Step,string> = {
 
 export function focusSection(id:string) {
   const element=document.getElementById(id);
+  for(let parent=element?.parentElement;parent;parent=parent.parentElement){if(parent instanceof HTMLDetailsElement)parent.open=true;}
   element?.scrollIntoView({behavior:window.matchMedia('(prefers-reduced-motion: reduce)').matches?'auto':'smooth',block:'start'});
   element?.focus({preventScroll:true});
 }
@@ -37,9 +38,9 @@ export default function CreationFlow({project,current,dirty=false,onStep}:{proje
   const product=project.kind==='product';
   const sourceId=product?project.id:project.source?.product_id||project.source_product_id;
   const progress=productionProgress(project);
-  const isDone=(step:Step)=>step==='materials'?!!(project.materials.length||project.settings.goal?.trim()):step==='images'?progress.complete:!!project.documents[step]?.confirmed_at;
+  const isDone=(step:Step)=>step==='materials'?!!(project.materials.length||project.settings.goal?.trim()):step==='images'?!!project.documents.prompts?.confirmed_at&&progress.complete&&!unsubmittedShotIds(project).length:!!project.documents[step]?.confirmed_at;
   const accessible=(step:Step)=>step==='materials'||step==='analysis'?!!sourceId:step==='brief'?!!project.documents.analysis?.confirmed_at:step==='prompts'?!product&&!!project.documents.brief?.confirmed_at:!product&&!!project.documents.prompts?.confirmed_at;
-  const href=(step:Step)=>step==='materials'||step==='analysis'?`#/products?project=${encodeURIComponent(sourceId||'')}&tab=materials`:product?`#/products?project=${encodeURIComponent(project.id)}&tab=plans`:step==='images'?`#/studio?project=${encodeURIComponent(project.id)}`:`#/planning?project=${encodeURIComponent(project.id)}&stage=${step}`;
+  const href=(step:Step)=>step==='materials'||step==='analysis'?`#/products?project=${encodeURIComponent(sourceId||'')}&tab=${step}${product?'':'&return_plan='+encodeURIComponent(project.id)}`:product?`#/products?project=${encodeURIComponent(project.id)}&tab=plans`:step==='images'?`#/studio?project=${encodeURIComponent(project.id)}`:`#/planning?project=${encodeURIComponent(project.id)}&stage=${step}`;
   const local=(step:Step)=>product?(step==='materials'||step==='analysis'):(current==='images'?step==='images':step==='brief'||step==='prompts');
   return <section className="creation-flow" aria-label="当前创作进度">
     <nav className="creation-flow-steps" ref={navigation} aria-label={product?'产品分析流程':current==='images'?'图片制作流程':'图片策划阶段'}>
@@ -53,4 +54,8 @@ export default function CreationFlow({project,current,dirty=false,onStep}:{proje
     </nav>
     <div className="creation-flow-context"><p>{descriptions[current]}</p><span className={'save-state'+(dirty?' is-dirty':'')} role="status">{project.busy?'任务执行中 · 可稍后返回':dirty?'有未保存修改':'内容已保存'}</span></div>
   </section>;
+}
+
+export function WorkflowNext({title,description,label,onClick,href,disabled=false}:{title:string;description:string;label:string;onClick?:()=>void;href?:string;disabled?:boolean}){
+  return <section className="workflow-next" aria-label="下一步操作"><div><strong>{title}</strong><p>{description}</p></div>{href&&!disabled?<a className="button-primary" href={href}>{label} →</a>:<button type="button" className="button-primary" disabled={disabled} onClick={onClick}>{label} →</button>}</section>;
 }

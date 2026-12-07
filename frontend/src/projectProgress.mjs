@@ -19,17 +19,35 @@ export function productionProgress(project) {
 export function projectDestination(project) {
   const id = encodeURIComponent(project.id);
   if (project.kind === 'product') return `#/products?project=${id}`;
+  // Historical images must not hide newly invalidated planning work.
+  if (project.style_anchor && !project.documents?.prompts?.confirmed_at)
+    return `#/planning?project=${id}&stage=${project.documents?.brief?.confirmed_at ? 'prompts' : 'brief'}`;
   if (project.images?.length || project.batches?.length || project.documents?.prompts?.confirmed_at) return `#/studio?project=${id}`;
   return `#/planning?project=${id}&stage=${project.documents?.brief?.confirmed_at ? 'prompts' : 'brief'}`;
+}
+
+export function unsubmittedShotIds(project) {
+  const live = new Set((project.images || []).map(image => image.id));
+  const submitted = new Set();
+  for (const batch of project.batches || []) {
+    (batch.shot_ids || []).forEach((shot, index) => {
+      if (live.has(batch.job_ids[index])) submitted.add(shot);
+    });
+  }
+  return (project.documents?.prompts?.content?.prompts || []).map(item => item.shot_id).filter(id => !submitted.has(id));
 }
 
 export function projectStatus(project) {
   if (project.busy) return { key: 'busy', label: '正在执行' };
   if (project.kind === 'product') return project.analysis_confirmed
     ? { key: 'ready', label: '卖点已确认' } : { key: 'draft', label: '待分析 / 确认' };
+  if (project.style_anchor && !project.documents?.prompts?.confirmed_at)
+    return { key: 'draft', label: project.documents?.brief?.confirmed_at ? '样图已认可 · 待确认提示词' : '样图已认可 · 待完善图需' };
   const progress = productionProgress(project);
   if (progress.pending) return { key: 'busy', label: `制作中 · ${progress.succeeded}/${progress.total}` };
   if (progress.failed || progress.unknown) return { key: 'attention', label: `待处理 · ${progress.failed + progress.unknown} 张` };
+  const remaining = unsubmittedShotIds(project).length;
+  if (project.documents?.prompts?.confirmed_at && remaining) return { key: 'ready', label: `待生图 · ${remaining} 张尚未生成` };
   if (progress.complete) return { key: 'complete', label: `本轮已完成 · ${progress.succeeded} 张` };
   if (project.documents?.prompts?.confirmed_at) return { key: 'ready', label: '待生图' };
   if (project.documents?.brief?.confirmed_at) return { key: 'draft', label: '待编写 / 确认提示词' };

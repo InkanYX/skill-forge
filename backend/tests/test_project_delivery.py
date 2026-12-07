@@ -1,5 +1,6 @@
 import io
 import json
+import pytest
 from uuid import uuid4
 from zipfile import ZipFile
 
@@ -24,18 +25,19 @@ def executor(directory,profile,key,prompt,reference):
     return {'native_pixels':[12,8],'review':{'status':'pending'}}
 
 
-def submitted(setup):
+def submitted(setup, size='1464x600'):
     client,store,engine,directory,_=setup
     project=confirmed_project(setup)
     shots=project['documents']['brief']['content']['shots']
     for shot in shots:
-        shot['size']='1464x600'
+        shot['size']=size
         shot['copy']='Headline: Backyard living\nNote: Furniture not included.'
     prompts=project['documents']['prompts']['content']
     # These are A+ desktop modules, not the first product-only Listing image.
     updated=client.put('/api/creation-projects/'+project['id'],json={
         **project['settings'],'title':project['title'],'revision':project['revision'],
-        'learning':{**project['settings']['learning'],'image_type':'a_plus'},'skill':project['skill']})
+        'learning':{**project['settings']['learning'],'image_type':'a_plus',
+            'device':'desktop' if size=='1464x600' else 'mobile'},'skill':project['skill']})
     assert updated.status_code==200,updated.text
     project=updated.json()
     project=confirm(client,edit(client,project,'brief',{'shots':shots}),'brief')
@@ -47,8 +49,8 @@ def submitted(setup):
     return client.get('/api/creation-projects/'+project['id']).json()
 
 
-def finished(setup):
-    project=submitted(setup)
+def finished(setup, size='1464x600'):
+    project=submitted(setup, size)
     client,store,*_=setup
     for _ in range(2): assert process_standard_one(store,executor)
     return client.get('/api/creation-projects/'+project['id']).json()
@@ -98,6 +100,99 @@ def test_mobile_rejects_incomplete_batch_without_placing_orders(project_setup):
     assert result.status_code==409
     with Session(engine) as s:
         assert len(list(s.scalars(select(CreationExecution))))==1
+
+
+@pytest.mark.parametrize('size', ['600x450','900x675','1200x900'])
+def test_native_mobile_to_desktop_uses_actual_artwork_and_preserves_source(project_setup, size):
+    client, store, engine, directory, _ = project_setup
+    source = finished(project_setup, size)
+    batch = source['batches'][-1]
+    path = '/api/creation-projects/'+source['id']+'/desktop'
+    body = {'revision':source['revision'],'request_id':str(uuid4()),'batch_id':batch['execution_id'],'image_model':'image-editor'}
+    response = client.post(path,json=body)
+    assert response.status_code == 202, response.text
+    target = response.json()
+    assert target['desktop_source'] == {'project_id':source['id'],'batch_id':batch['execution_id'],'job_ids':batch['job_ids']}
+    assert target['mobile_source'] is None
+    assert target['settings']['learning']['device'] == 'desktop'
+    assert target['settings']['learning']['image_type'] == 'a_plus'
+    assert {shot['size'] for shot in target['documents']['brief']['content']['shots']} == {'1464x600'}
+    assert client.post(path,json=body).json()['id'] == target['id']
+    collision = client.post('/api/creation-projects/'+source['id']+'/mobile',json=body)
+    assert collision.status_code == 409
+    for item in target['documents']['prompts']['content']['prompts']:
+        assert '1464x600' in item['prompt'] and 'Furniture not included' in item['prompt']
+        assert 'newly composed Premium A+ desktop' in item['prompt']
+        assert 'CONFIRMED SCENE EXACT PROMPT' not in item['prompt']
+        assert 'Target layout 4:3' not in item['prompt']
+    assert process_creation_one(store)
+    target = client.get('/api/creation-projects/'+target['id']).json()
+    assert len(target['images']) == 2
+    for image in target['images']:
+        assert image['mode'] == 'edit' and image['size'] == '1464x600'
+        assert (artifact(directory,image['id'],'reference-2.png')).is_file()
+        assert image['execution_profile']['reference_manifest'][0]['name'].endswith('手机原图')
+    original = client.get('/api/creation-projects/'+source['id']).json()
+    assert original['batches'] == source['batches'] and original['documents'] == source['documents']
+    with Session(engine) as session:
+        assert len(list(session.scalars(select(CreationExecution).where(CreationExecution.project_id==target['id'])))) == 1
+
+
+def test_mobile_desktop_roundtrip_is_separate_and_archive_includes_whole_family(project_setup):
+    client, store, _, _, _ = project_setup
+    source = finished(project_setup)
+    mobile = client.post('/api/creation-projects/'+source['id']+'/mobile',json={
+        'revision':source['revision'],'request_id':str(uuid4()),'batch_id':source['batches'][-1]['execution_id']}).json()
+    assert process_creation_one(store)
+    for _ in range(2): assert process_standard_one(store,executor)
+    mobile = client.get('/api/creation-projects/'+mobile['id']).json()
+    response = client.post('/api/creation-projects/'+mobile['id']+'/desktop',json={
+        'revision':mobile['revision'],'request_id':str(uuid4()),'batch_id':mobile['batches'][-1]['execution_id']})
+    assert response.status_code == 202, response.text
+    desktop = response.json()
+    assert desktop['desktop_source']['project_id'] == mobile['id'] and not desktop['mobile_source']
+    assert process_creation_one(store)
+    for _ in range(2): assert process_standard_one(store,executor)
+    desktop = client.get('/api/creation-projects/'+desktop['id']).json()
+    archived = client.post('/api/creation-projects/'+desktop['id']+'/cases',json={
+        'revision':desktop['revision'],'request_id':str(uuid4()),'title':'双向适配完整案例'})
+    assert archived.status_code == 201, archived.text
+    assert archived.json()['image_count'] == 6
+    snapshot = client.get('/api/workflow-cases/'+archived.json()['id']).json()['snapshot']
+    assert {item['id'] for item in snapshot['related_projects']} == {source['id'],mobile['id']}
+
+
+@pytest.mark.parametrize('issue', ['incomplete','deleted','listing','desktop','provider','capability','missing-file'])
+def test_desktop_guard_rejects_invalid_sources_without_queueing_orders(project_setup, issue):
+    client, store, engine, directory, _ = project_setup
+    source = submitted(project_setup, '1200x900') if issue=='incomplete' else finished(project_setup, '1200x900')
+    with Session(engine) as session, session.begin():
+        row = session.get(CreationProject,source['id'])
+        data = json.loads(row.content)
+        jobs = [session.get(ImageJob,i) for i in source['batches'][-1]['job_ids']]
+        if issue=='deleted': jobs[0].deleted_at = '2026-12-07T00:00:00Z'
+        if issue=='listing':
+            data['learning']['image_type']='listing'
+            data['goal']='商品套图'
+            row.content=json.dumps(data)
+        if issue=='desktop': jobs[0].size='1464x600'
+        if issue=='provider':
+            profile=json.loads(jobs[0].execution_profile)
+            profile['base_url']='https://different.example/v1'
+            jobs[0].execution_profile=json.dumps(profile)
+        if issue=='capability':
+            from app.database import ImageConfiguration
+            config=session.scalar(select(ImageConfiguration))
+            saved=json.loads(config.model_settings)
+            saved['image-editor']['capabilities']={'edit':{'state':'unsupported'}}
+            config.model_settings=json.dumps(saved)
+    if issue=='missing-file': artifact(directory,source['images'][0]['id'],'result.png').unlink()
+    response=client.post('/api/creation-projects/'+source['id']+'/desktop',json={
+        'revision':source['revision'],'request_id':str(uuid4()),'batch_id':source['batches'][-1]['execution_id']})
+    assert response.status_code in (409,422), response.text
+    with Session(engine) as session:
+        assert len(list(session.scalars(select(CreationExecution)))) == 1
+        assert len(list(session.scalars(select(ImageJob)))) == 2
 
 
 def test_archive_freezes_full_workflow_and_reuse_reads_target_product_facts(project_setup):

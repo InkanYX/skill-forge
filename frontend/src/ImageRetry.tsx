@@ -35,7 +35,7 @@ export default function ImageRetry({item,onSubmitted}:{item:ImageRecord;onSubmit
           <div className="guided-actions"><button type="button" className="button-secondary" disabled={!checked||submitting} onClick={()=>void retry()}>{submitting?'正在提交…':'确认重新生成'}</button><button type="button" className="button-secondary" disabled={submitting} onClick={()=>{setConfirming(false);setChecked(false);setError('');}}>取消</button></div>
         </div>}
       </> : <button type="button" className="button-secondary" disabled={submitting} onClick={()=>void retry()}>{submitting?'正在提交…':'重试生图（最多 3 次）'}</button>}
-      <small>沿用原模型、提示词和参考图，重试图片保留在原版本的原位置，历史记录保留。明确失败最多尝试 3 次，超时仍会停止并等待核对。</small>
+      <small>使用当前模型配置中的生图模型及参数，沿用原提示词和参考图。重试图片保留在原版本的原位置，历史记录保留。明确失败最多尝试 3 次，超时仍会停止并等待核对。</small>
     </>}
     {error&&<p className="feedback feedback-error" role="alert">{error}</p>}
   </div>;

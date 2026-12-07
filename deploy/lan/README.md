@@ -41,12 +41,14 @@ cd D:\project\skill-forge-main
 powershell -NoProfile -ExecutionPolicy RemoteSigned -File .\deploy\lan\update-backend.ps1
 ```
 
-脚本读取线上配置、备份实际部署数据库、确认图片/Agent/创作任务空闲、停止 API、执行迁移并重启。API 重启后需重新填写图片密钥。备份仍需定期包括 `shared-data/` 与 `deployment.env`，不要只备份数据库。
+脚本读取线上配置、备份实际部署数据库和加密文件、确认图片/Agent/创作任务空闲、停止 API、执行迁移并重启。模型密钥按账号加密保存在数据库，服务重启后自动读取。旧版仅存在内存的密钥需在升级后保存一次，此后无需重复填写。备份必须包括数据库、`shared-data/config-encryption.key`、`shared-data/` 与 `deployment.env`；丢失加密文件时系统拒绝重新生成覆盖。
 
 如依赖有变化，先用 `stop.ps1 -Component Api` 停止，再在 `backend` 执行 `uv sync --locked`，最后运行更新脚本。停止服务请使用 `stop.ps1`，仅停止计划任务可能留下子进程。
 
 运行日志在 `.lan-runtime/logs/`。IP 或端口修改 `settings.psd1` 后，需停止两个服务并以管理员运行 `install.ps1` 更新任务与防火墙。
 
 当前为受信任局域网 HTTP 部署，传输不加密。无需将 8080 映射到互联网。
+
+销售周报更新：后台迁移完成后，在同一个已加载 `common.ps1` 的管理员 PowerShell 中运行 `& $PythonExe .\deploy\lan\prepare-sales-data.py` 预演，核对后加 `--apply` 执行。脚本移出指定原月度销售报告，保留广告源表并绑定真实管理员；原文件和事实不物理删除。测试预览身份不会迁移到正式账号系统。
 
 旧部署只能作为切换时的回退快照；新版上线后的新增数据不会自动同步回旧数据库，不要直接启动旧后端处理新数据。

@@ -236,7 +236,7 @@ export default function ImageSettings() {
             <div className="form-field"><label htmlFor="connection-url">接口地址 <span>Base URL</span></label><input id="connection-url" required type="url" value={url} onChange={event => { setUrl(event.target.value); setCandidates([]); change(); }} placeholder="https://api.example.com/v1" /></div>
             <div className="form-field"><label htmlFor="connection-key">API Key</label><input id="connection-key" type="password" autoComplete="off" value={key} placeholder={config?.has_api_key ? '留空沿用当前密钥' : '填写服务商密钥'} onChange={event => { setKey(event.target.value); change(); }} /></div>
           </div>
-          <div className="model-connection-tools"><p className="model-muted">OpenAI 兼容协议 · 密钥仅在后端服务运行期间保管，重启后需重新填写。</p><button type="button" className="button-secondary" disabled={!canInspectConnection} onClick={() => void connection()}>{busy === 'connection' ? '连接测试中…' : '测试连接'}</button></div>
+          <div className="model-connection-tools"><p className="model-muted">OpenAI 兼容协议 · 密钥按账号独立加密保存，服务重启后自动读取；留空保留已保存密钥。</p><button type="button" className="button-secondary" disabled={!canInspectConnection} onClick={() => void connection()}>{busy === 'connection' ? '连接测试中…' : '测试连接'}</button></div>
           {connectionFeedback && <p className={'feedback feedback-' + (connectionFeedback.error ? 'error' : 'success')} role={connectionFeedback.error ? 'alert' : 'status'}>{connectionFeedback.message}</p>}
           <details className="model-advanced"><summary>自定义图片接口路径 <span>通常无需修改</span></summary><div className="model-path-grid">
             <div className="form-field"><label htmlFor="generation-path">图片生成路径</label><input id="generation-path" value={generationPath} onChange={event => { setGenerationPath(event.target.value); change(); }} /></div>
@@ -257,7 +257,7 @@ export default function ImageSettings() {
       </section>
 
       <section className="model-config-card" aria-labelledby="creation-defaults-heading">
-        <header className="model-card-heading"><div><h3 id="creation-defaults-heading">创作默认设置</h3><p>同一服务商的两个模型可共用地址和密钥。这里的选择独立于上方正在查看的模型。</p></div></header>
+        <header className="model-card-heading"><div><h3 id="creation-defaults-heading">创作默认设置</h3><p>保存后同步本账号全部方案和排队任务：分析、图需和提示词使用策划模型，生图及重试使用生图模型。正在执行的请求和历史记录保留原模型。这里的选择独立于上方正在查看的模型。</p></div></header>
         <fieldset disabled={locked} className="model-card-body model-path-grid">
           <div className="form-field"><label htmlFor="default-planner">分析与策划</label><select id="default-planner" value={planningModel} onChange={event => { setPlanningModel(event.target.value); change(); }}><option value="">新建任务时选择</option>{models.map(id => <option key={id} value={id}>{id}</option>)}</select><small>用于读取技能、分析产品、讨论卖点、编写图需和提示词。</small></div>
           <div className="form-field"><label htmlFor="default-image-model">图片制作</label><select id="default-image-model" value={imageModel} onChange={event => { setImageModel(event.target.value); change(); }}><option value="">制作图片时选择</option>{models.map(id => <option key={id} value={id}>{id}</option>)}</select><small>确认提示词后才调用；不按模型名称推断生图能力。</small></div>

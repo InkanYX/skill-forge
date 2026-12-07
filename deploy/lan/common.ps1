@@ -22,6 +22,8 @@ if (Test-Path -LiteralPath $deploymentConfig) {
 $env:SKILL_FORGE_LAN_ADDRESS = $Settings.LanAddress
 $env:SKILL_FORGE_WEB_PORT = [string]$Settings.WebPort
 $env:SKILL_FORGE_API_PORT = [string]$Settings.ApiPort
+$env:SKILL_FORGE_INBOUND_PORT = if ($Settings.InboundPort) { [string]$Settings.InboundPort } else { '8443' }
+$env:SKILL_FORGE_INBOUND_TOKEN_FILE = Join-Path $RuntimeRoot 'secrets\saiwei-receiver.token'
 $env:SKILL_FORGE_FRONTEND_ROOT = (Join-Path $ProjectRoot 'frontend\dist').Replace('\', '/')
 $env:SKILL_FORGE_RUNTIME = $RuntimeRoot.Replace('\', '/')
 $env:SKILL_FORGE_ALLOWED_HOSTS = '127.0.0.1,localhost,{0}' -f $Settings.LanAddress

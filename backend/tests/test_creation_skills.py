@@ -8,7 +8,7 @@ import httpx
 from PIL import Image
 from sqlalchemy.orm import Session
 
-from app.database import AgentRun, SkillPackage
+from app.database import AgentRun, ImageJob, SkillPackage
 from app.standard_image_worker import process_standard_one
 from app.agent_runtime import _chat as real_chat
 from app.creation_skills import run_snapshot
@@ -88,11 +88,16 @@ def test_every_image_has_pinned_skill_and_preparation_is_reused_but_review_is_pe
     images, values = submit(workflow, count=2, reference=png())
     first = images[0]
     skill = first['execution_profile']['skill_workflow']['primary']
-    assert skill['name'] == 'premium-product-image-workflow' and skill['version'] == '2.6.0'
+    assert skill['name'] == 'premium-product-image-workflow' and skill['version'] == '2.7.0'
     assert {item['task_id'] for item in images} == {first['task_id']}
     assert process_standard_one(store, fake_executor)
     assert process_standard_one(store, fake_executor)
     assert len(captured['planning']) == 1 and len(captured['analysis']) == 1
+    # Mandatory art direction must reach the actual provider context, not only
+    # appear in the catalog or a claimed "read" event.
+    context = json.dumps(captured['planning'][0], ensure_ascii=False)
+    assert '视觉策划与审美验收' in context
+    assert '车棚内停放合适尺度的车辆' in context
     assert len(captured['reviews']) == 2
     for item in images:
         result = client.get('/api/image-jobs/' + item['id']).json()
@@ -230,3 +235,121 @@ def test_text_provider_denial_saves_real_redacted_response_and_never_calls_image
     assert diagnostic['http_status'] == 403 and diagnostic['request_id'] == 'planning-denied'
     assert KEY not in json.dumps(diagnostic) and 'denied' in diagnostic['response_body']
     assert len(calls) == 1
+
+
+@pytest.mark.parametrize('reference_count', [1, 2, 3])
+def test_confirmed_prompt_preserves_references_without_replanning(workflow, monkeypatch, reference_count):
+    client, store, engine, directory, config, captured = workflow
+    images, _ = submit(workflow, reference=png())
+    identifier = images[0]['id']
+    references = [png()]
+    for index in range(1, reference_count):
+        buffer = io.BytesIO()
+        Image.new('RGB', (12, 8), ('red', 'blue')[index - 1]).save(buffer, 'PNG')
+        references.append(buffer.getvalue())
+        (directory / 'image-jobs' / identifier / f'reference-{index + 1}.png').write_bytes(references[-1])
+    with Session(engine) as session, session.begin():
+        job = session.get(ImageJob, identifier)
+        profile = json.loads(job.execution_profile)
+        profile.update(prepared_by_agent=True, skill_refresh_required=True,
+                       reference_manifest=[{'role': 'product_reference'} for _ in references])
+        job.execution_profile = json.dumps(profile)
+    observed = []
+    original_vision = __import__('app.agent_runtime', fromlist=['_vision'])._vision
+    def vision(url, key, model, image, *args, **kwargs):
+        observed.append(image)
+        return original_vision(url, key, model, image, *args, **kwargs)
+    monkeypatch.setattr('app.agent_runtime._vision', vision)
+    def execute(folder, profile, key, prompt, reference):
+        assert reference == references
+        assert not profile.get('skill_refresh_required')
+        return fake_executor(folder, profile, key, prompt, reference)
+    assert process_standard_one(store, execute)
+    result = client.get('/api/image-jobs/' + identifier).json()
+    assert result['status'] == 'succeeded', result['message']
+    assert not captured['planning'] and not captured['analysis']
+    assert len(captured['reviews']) == 1
+    record = json.loads((directory / 'image-jobs' / identifier / 'final-prompt-execution.json').read_text(encoding='utf-8'))
+    assert len(record['reference_sha256s']) == reference_count
+    assert record['planning_repeated'] is False
+
+
+def test_preparation_exception_is_failed_and_never_calls_image_provider(workflow):
+    client, store, engine, directory, config, captured = workflow
+    images, _ = submit(workflow, reference=png())
+    def broken_prepare(*args):
+        raise TypeError('sensitive detail ' + KEY)
+    assert process_standard_one(store, lambda *args: pytest.fail('Preparation failed before image call'),
+                                preparer=broken_prepare)
+    result = client.get('/api/image-jobs/' + images[0]['id']).json()
+    assert result['status'] == 'failed'
+    assert '未提交生图' in result['message']
+    diagnostic = client.get('/api/image-jobs/' + images[0]['id'] + '/diagnostics').json()['diagnostic']
+    assert diagnostic['phase'] == 'prepare' and diagnostic['exception_type'] == 'TypeError'
+    assert KEY not in json.dumps(result)
+    assert not (directory / 'image-jobs' / images[0]['id'] / 'result.png').exists()
+
+
+def test_secondary_reference_changes_invalidate_preparation_cache(workflow):
+    from app.skill_image_workflow import prepare
+    client, store, engine, directory, config, captured = workflow
+    images, _ = submit(workflow, reference=png())
+    with Session(engine) as session:
+        row = session.get(ImageJob, images[0]['id'])
+        profile, owner = json.loads(row.execution_profile), row.owner_id
+    def colored(color):
+        buffer = io.BytesIO()
+        Image.new('RGB', (12, 8), color).save(buffer, 'PNG')
+        return buffer.getvalue()
+    references = [png(), colored('red')]
+    folder = directory / 'cache-check'
+    first = prepare(store, owner, profile, folder, '庭院场景，保持产品结构与颜色', references)
+    assert len(captured['analysis']) == 2 and len(captured['planning']) == 1
+    assert prepare(store, owner, profile, folder, '庭院场景，保持产品结构与颜色', references) == first
+    assert len(captured['analysis']) == 2 and len(captured['planning']) == 1
+    prepare(store, owner, profile, folder, '庭院场景，保持产品结构与颜色', [references[0], colored('blue')])
+    assert len(captured['analysis']) == 4 and len(captured['planning']) == 2
+
+
+@pytest.mark.parametrize('refresh_required', [True, False])
+def test_final_prompt_with_design_block_executes_without_text_or_vision_preflight(workflow, monkeypatch, refresh_required):
+    import app.agent_runtime as runtime
+    client, store, engine, directory, config, captured = workflow
+    final_prompt = ('Show the silver tubular frame and exposed legs in a beautiful driveway scene. Output PNG.'
+                    '\n[Approved visual design v2]\n'
+                    'Signature: cinematic\n{"layout":"asymmetric", "color":[255,255,255]}\n'
+                    '[/Approved visual design v2]')
+    images, _ = submit(workflow, prompt=final_prompt, reference=png())
+    identifier = images[0]['id']
+    with Session(engine) as session, session.begin():
+        row = session.get(ImageJob, identifier)
+        profile = json.loads(row.execution_profile)
+        profile.update(prepared_by_agent=True, skill_refresh_required=refresh_required)
+        row.execution_profile = json.dumps(profile)
+    def no_preflight(*args, **kwargs):
+        pytest.fail('Confirmed prompts must not call text or vision preparation')
+    monkeypatch.setattr(runtime, '_chat', no_preflight)
+    monkeypatch.setattr(runtime, '_vision', no_preflight)
+    monkeypatch.setattr(store, 'resolve_text', no_preflight)
+    received = []
+    def execute(folder, profile, key, prompt, reference):
+        received.append(prompt)
+        assert prompt == final_prompt
+        assert reference == png()
+        return fake_executor(folder, profile, key, prompt, reference)
+    reviews = []
+    def review(*args, **kwargs):
+        reviews.append(args)
+        return {'status': 'passed', 'summary': 'ok', 'checks': []}
+    assert process_standard_one(store, execute, preparer=no_preflight, reviewer=review)
+    result = client.get('/api/image-jobs/' + identifier).json()
+    assert result['status'] == 'succeeded', result['message']
+    assert received == [final_prompt]
+    folder = directory / 'image-jobs' / identifier
+    record = json.loads((folder / 'final-prompt-execution.json').read_text(encoding='utf-8'))
+    assert record['prompt_priority'] == 'submitted_final_prompt'
+    assert record['planning_repeated'] is False
+    assert record['skill_refresh_deferred_to_planning'] is refresh_required
+    assert (folder / 'input-prompt.txt').read_text(encoding='utf-8') == final_prompt
+    assert not (folder / 'planning-response.txt').exists()
+    assert len(reviews) == 1

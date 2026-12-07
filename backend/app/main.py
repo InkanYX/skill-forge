@@ -38,6 +38,11 @@ from app.team_sharing import build_team_router
 from app.batch_trash import build_batch_trash_router
 from app.plan_trash import build_plan_trash_router
 from app.market_insights import build_market_router, MarketWorker
+from app.keyword_rankings import build_keyword_router, KeywordWorker
+from app.keyword_trends import build_trend_router
+from app.material_registry import build_material_router
+from app.sales_analysis import build_sales_router
+from app.inbound_events import RECEIVER_PATH, build_inbound_router
 from app.admin_center import build_admin_router
 from app.shared_credentials import configure as configure_shared_credentials
 
@@ -59,6 +64,8 @@ def create_app(data_dir: Path | None = None, probe=probe_models, db_url: str | N
         if engine and data_dir is None:
             try:
                 seed_builtin(engine, directory)
+                from app.task_skill_configuration import sync_builtin_tasks
+                sync_builtin_tasks(engine, directory)
             except Exception:
                 # Built-in seeding is best effort; a failure must not block the API.
                 pass
@@ -72,17 +79,22 @@ def create_app(data_dir: Path | None = None, probe=probe_models, db_url: str | N
         agent_worker = AgentWorker(engine, directory, image_store) if standard_enabled and engine and start_image_worker else None
         creation_worker = CreationWorker(image_store) if standard_enabled and engine and start_image_worker else None
         market_worker = None
+        keyword_worker = None
         if engine and start_image_worker:
             try:
                 if inspect_database(engine).has_table('market_queries'):
                     market_worker = MarketWorker(engine)
+                if inspect_database(engine).has_table('keyword_pages'):
+                    keyword_worker = KeywordWorker(engine)
             except SQLAlchemyError:
                 pass  # Health and schema diagnostics remain available before database setup.
         if worker: worker.start()
         if agent_worker: agent_worker.start()
         if creation_worker: creation_worker.start()
         if market_worker: market_worker.start()
+        if keyword_worker: keyword_worker.start()
         yield
+        if keyword_worker: keyword_worker.stop()
         if market_worker: market_worker.stop()
         if creation_worker: creation_worker.stop()
         if agent_worker: agent_worker.stop()
@@ -100,9 +112,17 @@ def create_app(data_dir: Path | None = None, probe=probe_models, db_url: str | N
 
     @application.middleware("http")
     async def local_origin_guard(request: Request, call_next):
+        if request.url.path.startswith(('/api/material-registry','/api/sales-analysis')):
+            origin = request.headers.get('origin')
+            allowed = set(filter(None,os.environ.get('SKILL_FORGE_ALLOWED_ORIGINS','').split(','))) | {f'http://{host}:{port}' for host in ('localhost','127.0.0.1') for port in (5173,8000)}
+            if origin and origin not in allowed:
+                return JSONResponse(status_code=403,content={'detail':'不允许此网页来源访问销售资料。'})
+            length = request.headers.get('content-length','')
+            if request.method in ('POST','PUT') and (not length.isdecimal() or int(length)>11*1024*1024):
+                return JSONResponse(status_code=413,content={'detail':'请求最多 10 MB。'})
         user = auth_service.current(request.cookies.get(COOKIE)) if auth_enabled and request.url.path.startswith('/api/') else None
         request.state.user = user
-        public = request.url.path in ('/api/health','/api/auth/me','/api/auth/login')
+        public = request.url.path in ('/api/health','/api/auth/me','/api/auth/login') or (request.method == 'POST' and request.url.path == RECEIVER_PATH)
         if auth_enabled and request.url.path.startswith('/api/') and not public:
             if not user: return JSONResponse(status_code=401, content={'detail':'请先登录。'})
             if user['must_change_password'] and request.url.path not in ('/api/auth/password','/api/auth/logout'):
@@ -111,7 +131,7 @@ def create_app(data_dir: Path | None = None, probe=probe_models, db_url: str | N
         new_token = not re.fullmatch(r'[A-Za-z0-9_-]{43}', token)
         if new_token: token = secrets.token_urlsafe(32)
         request.state.image_owner = user['id'] if user else hashlib.sha256(token.encode()).hexdigest()
-        if request.url.path.startswith(("/api/market-insights", "/api/team-shares", "/api/auth", "/api/admin", "/api/image-configs", "/api/model-configs", "/api/image-jobs", "/api/templates", "/api/cases", "/api/products", "/api/skills", "/api/skill-packages", "/api/agent", "/api/workspace", "/api/creation-projects", "/api/product-experience", "/api/workflow-cases")):
+        if request.url.path.startswith(("/api/keyword-rankings", "/api/market-insights", "/api/team-shares", "/api/auth", "/api/admin", "/api/image-configs", "/api/model-configs", "/api/image-jobs", "/api/templates", "/api/cases", "/api/products", "/api/skills", "/api/skill-packages", "/api/agent", "/api/workspace", "/api/creation-projects", "/api/product-experience", "/api/workflow-cases")):
             origin = request.headers.get("origin")
             allowed = set(filter(None,os.environ.get("SKILL_FORGE_ALLOWED_ORIGINS", "").split(","))) | {f"http://{host}:{port}" for host in ("localhost", "127.0.0.1") for port in (5173, 8000)}
             if origin and origin not in allowed:
@@ -126,7 +146,7 @@ def create_app(data_dir: Path | None = None, probe=probe_models, db_url: str | N
             if (request.url.path.startswith("/api/image-jobs") or asset_upload or image_verification or package_import or agent_upload or creation_upload) and request.method == "POST" and (content_type != "multipart/form-data" or not length.isdecimal() or int(length) > 21 * 1024 * 1024):
                 return JSONResponse(status_code=413, content={"detail": "请使用不超过 20 MB 的参考图片或技能包提交。"})
             bodyless_post = request.method == 'POST' and (not length.isdecimal() or int(length) == 0)
-            if not asset_upload and not image_verification and not package_import and not agent_upload and not creation_upload and not bodyless_post and request.url.path.startswith(("/api/market-insights", "/api/team-shares", "/api/auth", "/api/admin", "/api/image-configs", "/api/model-configs", "/api/templates", "/api/cases", "/api/products", "/api/skills", "/api/skill-packages", "/api/agent", "/api/creation-projects", "/api/product-experience", "/api/workflow-cases")) and request.method in ("POST", "PUT") and (content_type != "application/json" or not length.isdecimal() or int(length) > 512000):
+            if not asset_upload and not image_verification and not package_import and not agent_upload and not creation_upload and not bodyless_post and request.url.path.startswith(("/api/keyword-rankings", "/api/market-insights", "/api/team-shares", "/api/auth", "/api/admin", "/api/image-configs", "/api/model-configs", "/api/templates", "/api/cases", "/api/products", "/api/skills", "/api/skill-packages", "/api/agent", "/api/creation-projects", "/api/product-experience", "/api/workflow-cases")) and request.method in ("POST", "PUT") and (content_type != "application/json" or not length.isdecimal() or int(length) > 512000):
                 return JSONResponse(status_code=415, content={"detail": "请使用 JSON 请求。"})
         context_token = principal.set(user if auth_enabled else None)
         try:
@@ -137,6 +157,10 @@ def create_app(data_dir: Path | None = None, probe=probe_models, db_url: str | N
             response.set_cookie('sf_image_session', token, httponly=True, samesite='strict', max_age=31536000)
         if request.url.path.startswith(("/api/market-insights", "/api/team-shares", "/api/auth", "/api/admin", "/api/image-configs", "/api/model-configs", "/api/image-jobs", "/api/templates", "/api/cases", "/api/products", "/api/skills", "/api/skill-packages", "/api/agent", "/api/workspace", "/api/creation-projects", "/api/product-experience", "/api/workflow-cases")):
             response.headers["Cache-Control"] = "no-store"
+        if request.url.path.startswith('/api/keyword-rankings'):
+            response.headers['Cache-Control'] = 'no-store'
+        if request.url.path.startswith(('/api/material-registry','/api/sales-analysis')):
+            response.headers['Cache-Control'] = 'no-store'
         return response
 
     @application.exception_handler(RequestValidationError)
@@ -179,6 +203,11 @@ def create_app(data_dir: Path | None = None, probe=probe_models, db_url: str | N
     application.include_router(build_team_router(image_store))
     application.include_router(build_batch_trash_router(image_store))
     application.include_router(build_market_router(engine))
+    application.include_router(build_keyword_router(engine))
+    application.include_router(build_trend_router(engine))
+    application.include_router(build_material_router(engine, directory))
+    application.include_router(build_sales_router(engine, directory))
+    application.include_router(build_inbound_router(engine))
     router = APIRouter(prefix="/api")
 
     @router.get("/system/status", tags=["system"])

@@ -54,7 +54,7 @@ def fake_executor(directory,profile,key,prompt,reference):
     return {'native_pixels':[12,8],'review':{'status':'pending'}}
 
 
-def test_runtime_secret_isolated_not_persisted_and_verification_is_optional(standard):
+def test_secret_encrypted_persisted_and_verification_is_optional(standard):
     client, store, engine, directory=standard
     config=save(client)
     assert config['has_api_key'] and config['generation']['status']=='unverified'
@@ -80,11 +80,12 @@ def test_runtime_secret_isolated_not_persisted_and_verification_is_optional(stan
         assert all(KEY not in json.dumps({c.name:getattr(row,c.name) for c in ImageJob.__table__.columns}) for row in jobs)
         row=session.scalar(select(ImageConfiguration))
         assert 'key' not in ImageConfiguration.__table__.columns
-    assert not (directory/'config-encryption.key').exists()
+        assert row.encrypted_api_key and KEY not in row.encrypted_api_key
+    assert (directory/'config-encryption.key').exists()
     assert all(KEY.encode() not in file.read_bytes() for file in directory.rglob('*') if file.is_file())
     store.keys.clear()
-    assert not client.get('/api/image-configs').json()['has_api_key']
-    assert not process_standard_one(store,lambda *args:pytest.fail('missing credentials must not call provider'))
+    assert client.get('/api/image-configs').json()['has_api_key']
+    assert process_standard_one(store,fake_executor)
 
 
 def test_reference_edit_verified_separately_and_config_changes_invalidate(standard):
@@ -104,15 +105,17 @@ def test_reference_edit_verified_separately_and_config_changes_invalidate(standa
     assert client.post('/api/image-configs/verify/edit',files={'request_id':(None,str(uuid4())),'authorized':(None,'yes')}).status_code==422
 
 
-def test_restoring_runtime_key_after_restart_preserves_original_queued_job(standard):
+def test_persisted_key_after_restart_preserves_original_queued_job(standard):
     client, store, engine, directory = standard
     config = save(client)
     job = verify(client)
     store.keys.clear()
-    assert not process_standard_one(store, lambda *args: pytest.fail('no runtime key'))
+    from app.image_configurations import ImageConfigStore
+    restarted = ImageConfigStore(engine, directory)
+    assert restarted.key(config['id'], config['revision']) == KEY
     restored = save(client)
     assert restored['revision'] == config['revision']
-    assert process_standard_one(store, fake_executor)
+    assert process_standard_one(restarted, fake_executor)
     assert client.get('/api/image-jobs/tasks/' + job['task_id']).json()['items'][0]['status'] == 'succeeded'
 
 

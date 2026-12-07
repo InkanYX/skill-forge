@@ -5,9 +5,10 @@ import json
 import re
 import hashlib
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
+from app.visual_quality import MAIN_SCENE_RULES, VISUAL_PLANNING_RULES
 
-STYLE_VERSION = '2.1.0'
+STYLE_VERSION = '2.3.0'
 PRESETS = [
     {'id': 'auto', 'name': 'AI 根据产品推荐', 'description': '先理解产品与购买主题，再提出适合整套图的视觉方向。',
      'rules': '结合产品、受众和图型推荐主风格，在 art_direction 说明选择理由；图需由用户确认后才进入提示词。不要默认黄色背景或卡片拼图。'},
@@ -44,8 +45,25 @@ class ShotDesign(BaseModel):
     camera: str = Field(min_length=3, max_length=800, description='Shot scale, viewpoint and lens intent')
     depth: str = Field(min_length=3, max_length=800, description='Foreground/midground/background or visible evidence layers')
     lighting: str = Field(min_length=3, max_length=800, description='Key light direction, contrast and material rendering')
-    typography: str = Field(min_length=3, max_length=1200, description='Text positions, hierarchy, alignment and reading path; product-only main must say no added text or graphics')
+    typography: str = Field(min_length=3, max_length=1200, description='Text positions, hierarchy, alignment and reading path; scene main image must contain no text or graphics')
     rationale: str = Field(min_length=3, max_length=1000, description='Why this applies the selected style; name differences from adjacent images or explain a necessary exception')
+
+
+class VisualConcept(BaseModel):
+    """Concrete art direction, separate from product facts and preserved for review."""
+    model_config = ConfigDict(extra='forbid')
+    buyer_feeling: str = Field(min_length=8, max_length=700, description='Specific buyer experience and why this image communicates it')
+    focal_point: str = Field(min_length=8, max_length=700, description='What attracts attention first, then where the eye moves; explain product visibility')
+    environment: str = Field(min_length=8, max_length=1000, description='Specific location, surfaces, restrained set dressing and their relation to the product; evidence background for non-scene shots')
+    reference_policy: str = Field(min_length=8, max_length=1000, description='Which references preserve product identity, which guide style, and whether camera/background may change; never invent an approved image anchor')
+    avoid: str = Field(min_length=8, max_length=700, description='Specific likely aesthetic failure and a concrete alternative; not a generic list of prohibitions')
+
+    @field_validator('buyer_feeling', 'focal_point', 'environment', 'reference_policy', 'avoid')
+    @classmethod
+    def nonblank_concept(cls, value):
+        if len(value.strip()) < 8:
+            raise ValueError('画面创意需填写具体决定，不能留空或只写风格形容词。')
+        return value.strip()
 
 
 def validate_designs(shots, snapshot):
@@ -110,8 +128,21 @@ def bind_design_prompts(content, brief, snapshot, main_ids=()):
         source = {'style': design['style'], 'signature': snapshot.get('signatures', {}).get(design['style'], ''),
                   'design': design, 'copy': shot.get('copy', ''), 'layout': shot.get('layout', ''),
                   'campaign_rules': snapshot['rules']}
+        if shot.get('visual_concept'):
+            source['visual_concept'] = shot['visual_concept']
         digest = hashlib.sha256(json.dumps(source, ensure_ascii=False, sort_keys=True).encode()).hexdigest()
         translated = item.get('visual_design')
+        if translated is None and existing and existing[1].startswith('Compact design contract\n'):
+            try:
+                metadata = json.loads(existing[1].split('\n', 2)[1])
+            except (ValueError, IndexError):
+                raise ValueError('设计记录已损坏，请重新编写提示词。') from None
+            if metadata.get('source_sha256') != digest:
+                raise ValueError('已确认图需或风格已变化，请重新编写英文提示词后确认。')
+            if has_untranslated_instructions(item['prompt'], shot.get('copy', '')):
+                raise ValueError('提示词正文仍含中文作图指令，请译为英文；已确认图片文案保留原语言。')
+            result.append({**item, 'prompt': item['prompt']})
+            continue
         if translated is None and existing:
             try:
                 saved, _ = json.JSONDecoder().raw_decode(existing[1].split('\n', 1)[1].lstrip())
@@ -136,8 +167,26 @@ def bind_design_prompts(content, brief, snapshot, main_ids=()):
         block = ('Execute the following user-confirmed visual decisions. Preserve the confirmed product, SKU, facts and exact copy. '
                  'This design contract controls expression only.\n'
                  + json.dumps(contract, ensure_ascii=False))
-        if item['shot_id'] in main_ids:
-            block += '\nProduct-only main image: no added text, icons, badges, people or non-sale props. Confirmed background remains applicable.'
+        if translated is not None and snapshot.get('version') == '2.3.0':
+            # Audit metadata stays small; only actionable decisions reach the image
+            # model. Signatures/rationales are planning explanations, not a second brief.
+            decisions = contract['design']
+            block = 'Compact design contract\n' + json.dumps({
+                'instruction_language': 'en', 'source_sha256': digest}, ensure_ascii=False)
+            for label, value in (
+                    ('Composition', decisions['composition']), ('Camera', decisions['camera']),
+                    ('Spatial or evidence layers', decisions['depth']), ('Light and materials', decisions['lighting']),
+                    ('Typography', decisions['typography']), ('Layout', contract['layout']),
+                    ('Applicable product and image boundaries', contract['campaign_rules']),
+                    ('Exact on-image copy', shot.get('copy', '') or 'None.')):
+                block += '\n' + label + ': ' + value
+        if item['shot_id'] in main_ids and snapshot.get('version') in ('2.0.0', '2.1.0'):
+            block += '\nProduct-only main image: preserve the confirmed background and prop restrictions; no added text, graphics or people.'
+        elif item['shot_id'] in main_ids:
+            block += ('\nScene-first main image: no readable text, icons, badges, watermarks, borders, people, human silhouettes or reflections, '
+                'third-party branding, visible vehicle badges or readable license plates. Purpose-appropriate unbranded cars, furniture and decor '
+                'are allowed when consistent with the confirmed scene and product scale; do not imply inclusion or alter the SKU. '
+                'Preserve the confirmed background; defaults never silently replace an approved design.')
         prompt = prompt + DESIGN_START + block + DESIGN_END
         if len(prompt) > 32000:
             raise ValueError(f'{shot["name"]}：合并已确认设计后提示词超过 32000 字符，请精简正文。')
@@ -169,7 +218,7 @@ def snapshot_style(selection):
         'medium': '适中文字：主标题、简短收益及必要证据说明，层级分明。',
         'high': '多信息：采用明确分组与阅读路径，主视觉优先，不缩小文字塞满画面。',
     }[value['density']]
-    policy = ('图型优先：Listing套图主图只完整展示产品，无新增文案、图标或装饰模块，背景依用户确认；下述文字密度、标题和图形排版仅用于允许带文案的附图与A+，不适用于主图。'
+    policy = ('图型优先：Listing首图默认美观的真实使用场景，完整展示产品，允许用途适配且从属的无品牌道具；无文字、人物、第三方品牌。下述文字密度、标题和图形排版仅用于允许带文案的附图与A+，不适用于主图。'
         '风格只控制视觉表达，不提供产品事实。必须读取并遵循锁定技能及其必读资源；SKU、已确认事实、'
         '文案数字和关键条件优先。用户明确的补充要求优先于预设默认，冲突在图需 notes 说明并待确认。'
         '配色独立于风格：未指定时按品牌、产品与环境选择，不默认黄色、米黄、象牙白或全套同底色；不改变商品本色。'
@@ -183,7 +232,7 @@ def snapshot_style(selection):
         'objective 写购买问题，notes 写模块职责、证据依据、与相邻图的内容差异和手机重排方式。'
         '用完整场景与真实动作建立纵深，大证据视图服务理解；主次分明，不将每页做成相同卡片。'
         '人物/家具比例与落地接触符合当前产品，布网/杆件等内外遮挡遵循原件；不复制案例产品参数。'
-        'Listing每张附图独立回答购买问题，主图只完整展示产品，背景按确认要求，不加文字/图形/人物/非售卖道具。'
+        'Listing每张附图独立回答购买问题；首图默认漂亮的真实使用场景，无字、无人、无第三方品牌，允许用途适配且从属的车辆家具等道具，不暗示包含物。'
         'A+模块可连续叙事，桌面默认1464×600，不能将套图换尺寸当作A+策划。'
         '仅A+手机适配从所选最新认可桌面版独立重排4:3，完整状态上下对照、四步可用2×2、清单按实际组数；'
         '在600及375宽检查条件文字，优先换行与重排。Listing保持其确认画幅，不强改横幅或4:3。')
@@ -207,7 +256,9 @@ def snapshot_style(selection):
             '新版逐图设计：每张填写 design，明确 style、composition、camera、depth、lighting、typography、rationale；自动推荐也必须选定具体风格。固定风格不能被模型换成其他风格。主图不添加文字或装饰；其 typography 明确无新增文字与图形。',
             '风格执行特征：' + (SIGNATURES.get(value['preset']) or '根据产品和主题选择具体风格，并逐张说明选择理由。'),
             '图形配色要求：' + (value['palette'] or '由产品、品牌和场景决定；在图需中说明。'),
-            campaign]), 'checks': checks}
+            campaign, MAIN_SCENE_RULES, VISUAL_PLANNING_RULES]), 'checks': checks + [
+                '场景美感与用途适配、构图焦点与空间层次、内容与证据价值、风格辨识度逐项验收',
+                '先选代表图验证方向；生成完成、自动质检通过与用户认可分别记录，不自动付费返工']}
 
 
 def layout_warnings(shots):

@@ -131,3 +131,30 @@ def test_layout_warnings_are_reminders_not_visual_approval():
     warnings=layout_warnings([{'name':'图一','layout':'产品左，文字右'},{'name':'图二','layout':'产品左，文字右'},{'name':'图三','layout':''}])
     assert len(warnings)==2
     assert '完全相同' in warnings[0] and '尚未填写' in warnings[1]
+
+
+def test_main_review_allows_purpose_props_and_retains_paid_original(project_setup, monkeypatch, tmp_path):
+    from app.database import ImageConfiguration
+    from test_agent_runtime import review_response
+    _, store, _, _, _ = project_setup
+    config_id = next(iter(store.keys))
+    with Session(store.engine) as session:
+        revision = session.get(ImageConfiguration, config_id).revision
+    original = png()
+    (tmp_path / 'result.png').write_bytes(original)
+    seen = []
+    def vision(url, key, model, image, instructions, **kwargs):
+        seen.append(instructions)
+        response = json.loads(review_response())
+        response['status'] = 'rework'
+        response['summary'] = '场景平淡，应调整取景与光线。'
+        return json.dumps(response)
+    monkeypatch.setattr('app.agent_runtime._vision', vision)
+    result = review(store, None, tmp_path, '车棚场景首图', 'Beautiful carport with unbranded car.', None,
+        profile={'id': config_id, 'revision': revision, 'base_url': 'https://provider.example/v1',
+                 'review_model': 'planner', 'shot_role': 'main-image'})
+    assert result['status'] == 'rework'
+    assert '不因非售卖道具本身判错' in seen[0]
+    assert '场景美感与用途适配' in seen[0]
+    assert '不把新版默认场景强加给历史白底图' in seen[0]
+    assert len(seen) == 1 and (tmp_path / 'result.png').read_bytes() == original

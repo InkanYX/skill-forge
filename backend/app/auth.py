@@ -95,6 +95,7 @@ class AuthService:
         session.execute(delete(LoginSession).where(LoginSession.user_id==user_id))
         session.execute(update(ImageJob).where(ImageJob.owner_id==user_id,ImageJob.status=='queued').values(status='cancelled',message='账号凭据已变更或账号被停用，排队项未调用服务商。',encrypted_key='',updated_at=now()))
         identifiers=list(session.scalars(select(ImageConfiguration.id).where(ImageConfiguration.owner==user_id)))
+        session.execute(update(ImageConfiguration).where(ImageConfiguration.owner==user_id).values(encrypted_api_key=''))
         with self.image_store.lock:
             for identifier in identifiers:self.image_store.keys.pop(identifier,None)
     def claim_browser_profile(self,session,user,request):
@@ -103,7 +104,7 @@ class AuthService:
         if len(old)!=43:return
         legacy=session.scalar(select(ImageConfiguration).where(ImageConfiguration.owner==digest(old)).with_for_update())
         own=session.scalar(select(ImageConfiguration.id).where(ImageConfiguration.owner==user.id))
-        if legacy and not own:legacy.owner=user.id
+        if legacy and not own:self.image_store.transfer_owner(legacy,user.id)
 
 
 def build_auth_router(service):
@@ -219,6 +220,7 @@ def main():
                 row.password_hash=hash_password(temporary);row.must_change_password=True;row.failed_attempts=0;row.locked_until=0
                 session.execute(delete(LoginSession).where(LoginSession.user_id==row.id))
                 session.execute(update(ImageJob).where(ImageJob.owner_id==row.id,ImageJob.status=='queued').values(status='cancelled',message='管理员密码已重置，排队项未调用服务商。',encrypted_key='',updated_at=now()))
+                session.execute(update(ImageConfiguration).where(ImageConfiguration.owner==row.id).values(encrypted_api_key=''))
                 user=user_view(row)
         print('管理员账号：'+user['username']);print('一次性初始密码：'+temporary);print('首次登录必须修改密码。密码只显示本次，不写入文件。')
     except HTTPException as error:print(error.detail);raise SystemExit(1) from None

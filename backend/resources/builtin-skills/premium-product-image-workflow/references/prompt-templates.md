@@ -14,11 +14,12 @@ Maintain the original [front-facing / three-quarter] camera angle and natural pe
 ## 2. 无文字主图
 
 ```text
-Create a clean, high-resolution e-commerce hero image of the provided product.
+Create an attractive, photorealistic e-commerce scene hero image of the provided product.
 Use Reference 1 as the strict product identity reference. Preserve the exact SKU, structure, proportions, colors, materials, texture, seams, hardware, and included components.
-Show the complete sellable product clearly, sharply, naturally proportioned, centered, and visually dominant with no cropped edges.
-Use a pure clean white background, soft even studio lighting, balanced exposure, realistic material highlights, and only a very subtle natural contact shadow.
-Do not add people, props, packaging, text, badges, dimensions, icons, logos, watermarks, borders, decorations, extra accessories, dramatic reflections, strong shadows, or scene elements.
+Show the complete sellable product clearly, sharply and naturally proportioned, with no cropped edges. Choose a viewpoint that reveals its form and actual usable space.
+Set it in [specific beautiful environment appropriate to this product's real use], with [coherent environmental materials, purposeful staging and light direction]. Use convincing depth, material highlights and natural contact shadows; the photograph must work without copy.
+Allow only [confirmed, purpose-appropriate unbranded props], subordinate to the product and realistically scaled. Do not imply that props are included, invent capacity or obscure important structure. Use a white background only when explicitly requested.
+No readable text, badges, dimensions, icons, watermarks, borders, people, silhouettes, human reflections, third-party branding, vehicle badges, readable license plates or copyrighted characters. Avoid existing markings through camera choice; do not invent or replace brands.
 Do not redesign, simplify, stretch, narrow, widen, distort, crop, recolor, or replace any product part.
 Output: [ratio / pixel size], photorealistic high resolution.
 ```

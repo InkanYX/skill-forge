@@ -208,7 +208,16 @@ def mount_skills(engine, storage: Path, workspace: Path, snapshot: dict):
 
 
 def plan_with_skills(engine, storage, directory, snapshot, instructions, brief, provider, extra_tools=None,
-                     completion_check=None, response_check=None):
+                     completion_check=None, response_check=None, response_transform=None):
+    from app.creation_skills import refresh_builtin_snapshot
+    from app.task_skill_configuration import CURRENT_SKILL_RULES
+    snapshot = refresh_builtin_snapshot(engine, storage, None, snapshot)
+    if any(item.get('name') == 'premium-product-image-workflow' for item in
+           [snapshot.get('primary') or {}, *snapshot.get('companions', []), *snapshot.get('catalog', [])]):
+        instructions += '\n\n当前技能版本与历史规则冲突处理：\n' + CURRENT_SKILL_RULES
+    if brief.get('final_prompt_authoritative'):
+        from app.skill_image_workflow import FINAL_PROMPT_POLICY
+        instructions += '\n\n本次生图执行的提示词优先规则：\n' + FINAL_PROMPT_POLICY
     directory.mkdir(parents=True, exist_ok=True)
     # Keep virtual filesystem paths short on Windows, independently of job nesting.
     with TemporaryDirectory(prefix='sf-skills-') as temporary:
@@ -237,15 +246,21 @@ def plan_with_skills(engine, storage, directory, snapshot, instructions, brief, 
                 while True:
                     result = agent.invoke(state, {'recursion_limit': MAX_CALLS * 2 + 4})
                     missing = completion_check() if completion_check is not None else None
+                    original_response = result['messages'][-1].content
                     if not missing and response_check is not None:
+                        if response_transform is not None:
+                            transformed = response_transform(original_response)
+                            result['messages'][-1] = result['messages'][-1].model_copy(update={'content': transformed})
                         missing = response_check(result['messages'][-1].content)
                     if not missing:
                         break
                     draft = result['messages'][-1].content
                     (directory / f'planning-draft-{continuations + 1}.json').write_text(
-                        json.dumps({'response': draft, 'coverage': missing}, ensure_ascii=False, indent=2), encoding='utf-8')
+                        json.dumps({'response': original_response, 'normalized_response': draft, 'coverage': missing}, ensure_ascii=False, indent=2), encoding='utf-8')
                     if continuations >= MAX_COMPLETION_CONTINUATIONS:
                         if response_check is not None:
+                            if missing.startswith('JSON 语法错误'):
+                                raise GenerationError('图需返回的 JSON 连续修复后仍存在语法错误；已保留原始草稿，尚未通过内容检查。' + missing)
                             raise GenerationError('逐张设计方案补全两轮后仍未通过检查；已保留草稿。' + missing)
                         raise GenerationError('产品资料补读两轮后仍未读齐，未提交分析结果；已保留分析草稿和读取记录。' + missing)
                     continuations += 1

@@ -1,4 +1,4 @@
-"""Per-browser image configuration and ephemeral, revision-bound credentials."""
+"""Private model configuration with encrypted, owner- and revision-bound credentials."""
 import io
 import json
 from datetime import datetime, timezone
@@ -6,6 +6,7 @@ from threading import RLock
 from uuid import UUID, uuid4
 from typing import Annotated, Literal
 from PIL import Image
+from cryptography.fernet import InvalidToken
 from fastapi import APIRouter, HTTPException, Request, Form, File, UploadFile
 from pydantic import BaseModel, SecretStr, Field, field_validator
 from sqlalchemy import select
@@ -105,9 +106,48 @@ class ImageConfigStore:
         return session.scalar(select(ImageConfiguration).where(ImageConfiguration.owner == owner))
 
     def key(self, identifier, revision):
+        with self.lock, Session(self.engine) as session:
+            row = session.get(ImageConfiguration, identifier)
+            if not row or row.revision != revision:
+                return None
+            if row.encrypted_api_key:
+                return self._decrypt(row)
+            # A revoked or absent persisted key must never fall back to stale
+            # process memory, including a different worker's old cache.
+            return None
+
+    def _cipher(self):
+        store = DatabaseConfigStore(self.directory, self.engine)
+        if not store.key_path.is_file():
+            with Session(self.engine) as session:
+                encrypted = session.scalar(select(ImageConfiguration.id).where(ImageConfiguration.encrypted_api_key != '').limit(1))
+            if encrypted:
+                raise HTTPException(503, '模型配置加密文件缺失，请恢复数据目录中的原 config-encryption.key；不会重新生成或覆盖密钥。')
+        return store._cipher()
+
+    @staticmethod
+    def _binding(row):
+        return {'config_id': row.id, 'owner': row.owner, 'revision': row.revision, 'base_url': row.base_url}
+
+    def _encrypt(self, row, key):
+        payload = {**self._binding(row), 'api_key': key}
+        return self._cipher().encrypt(json.dumps(payload).encode()).decode()
+
+    def _decrypt(self, row):
+        try:
+            payload = json.loads(self._cipher().decrypt(row.encrypted_api_key.encode()))
+            if not isinstance(payload, dict) or any(payload.get(k) != v for k, v in self._binding(row).items()) or not isinstance(payload.get('api_key'), str) or not payload['api_key']:
+                raise ValueError()
+            return payload['api_key']
+        except (InvalidToken, UnicodeError, ValueError, TypeError):
+            raise HTTPException(503, '模型密钥无法解密或与账号配置不一致，请恢复对应加密文件或联系管理员检查。') from None
+
+    def transfer_owner(self, row, owner):
         with self.lock:
-            entry = self.keys.get(identifier)
-            return entry[1] if entry and entry[0] == revision else None
+            key = self._decrypt(row) if row.encrypted_api_key else self.key(row.id, row.revision)
+            row.owner = owner
+            if key:
+                row.encrypted_api_key = self._encrypt(row, key)
 
     def result(self, session, identifier):
         row = session.get(ImageJob, identifier) if identifier else None
@@ -148,11 +188,11 @@ class ImageConfigStore:
             supplied = validated.api_key.get_secret_value() if validated.api_key else None
             previous = self.key(row.id, row.revision) if row else None
             if not supplied and (not row or validated.base_url != row.base_url or not previous):
-                raise HTTPException(422, '请填写此服务商的 API Key；密钥只在当前服务运行期间保管。')
+                raise HTTPException(422, '请填写此服务商的 API Key；保存后将按账号加密保管，重启无需重新填写。')
             key = supplied or previous
             credentials_changed = supplied is not None and supplied != previous
-            # Restoring an ephemeral key after restart must preserve queued jobs'
-            # configuration revision. A known live key change still invalidates it.
+            # First-time restoration of a legacy credential preserves queued
+            # revisions. Replacing a known persisted credential invalidates it.
             changed = not row or row.base_url != validated.base_url or (previous is not None and credentials_changed)
             image_changed = changed or bool(row and any(field in data.model_fields_set and getattr(row, field) != getattr(data, field) for field in ('model_name', 'generation_path', 'edit_path')))
             image_changed = image_changed or bool(row and 'request_parameters' in data.model_fields_set and json.loads(row.request_parameters or '{}') != data.request_parameters)
@@ -221,6 +261,9 @@ class ImageConfigStore:
             if 'vision_model_name' in data.model_fields_set: row.vision_model_name = data.vision_model_name
             if 'text_config_id' in data.model_fields_set: row.text_config_id = text_config_id
             session.flush()
+            row.encrypted_api_key = self._encrypt(row, key)
+            from app.task_model_configuration import sync_account_tasks
+            sync_account_tasks(session, row)
             identifier, revision = row.id, row.revision
         with self.lock: self.keys[identifier] = (revision, key)
         return self.get(owner)
@@ -299,9 +342,11 @@ class ImageConfigStore:
         with Session(self.engine) as session:
             row = session.get(ImageConfiguration, identifier)
             if row is None or row.owner != owner: raise HTTPException(404, '模型服务配置不存在，请在个人模型配置中保存。')
-            if not self.key(row.id, row.revision): raise HTTPException(409, '运行时密钥未就绪，请重新填写 API Key。')
+            if not self.key(row.id, row.revision): raise HTTPException(409, '此账号尚未保存 API Key，请在个人模型配置中填写并保存一次。')
             return {'id': row.id, 'name': row.name, 'base_url': row.base_url, 'revision': row.revision,
                     'model': row.model_name, 'parameters': json.loads(row.request_parameters or '{}'),
+                    'image_model_name': row.image_model_name,
+                    'planning_model_name': row.planning_model_name,
                     'generation_path': row.generation_path, 'edit_path': row.edit_path,
                     'capabilities': json.loads(row.capabilities or '{}'),
                     'models': json.loads(row.model_names or '[]') or list(dict.fromkeys(value for value in (row.model_name, row.text_model_name, row.vision_model_name) if value)),

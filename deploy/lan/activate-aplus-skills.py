@@ -1,4 +1,4 @@
-"""Activate only the reviewed bundled A+ releases; never rewrite project snapshots."""
+"""Activate reviewed bundled releases and synchronize current task bindings."""
 import argparse
 import json
 import os
@@ -40,7 +40,11 @@ def main():
                 result.append({'name': name, 'installed': version is not None,
                     'version': version.version_label if version else None,
                     'active': bool(version and package.current_version_id == version.id)})
-        print(json.dumps({'activated': args.activate, 'skills': result}, ensure_ascii=False))
+        synced = None
+        if args.activate:
+            from app.task_skill_configuration import sync_builtin_tasks
+            synced = sync_builtin_tasks(engine, storage)
+        print(json.dumps({'activated': args.activate, 'skills': result, 'synchronized_tasks': synced}, ensure_ascii=False))
     finally:
         engine.dispose()
 

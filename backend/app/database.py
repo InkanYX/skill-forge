@@ -160,6 +160,7 @@ class ImageConfiguration(Base):
     name: Mapped[str] = mapped_column(String(80))
     base_url: Mapped[str] = mapped_column(String(2048))
     revision: Mapped[str] = mapped_column(String(36))
+    encrypted_api_key: Mapped[str] = mapped_column(Text, default='', server_default='')
     generation_job_id: Mapped[str | None] = mapped_column(String(36), nullable=True)
     edit_job_id: Mapped[str | None] = mapped_column(String(36), nullable=True)
     updated_at: Mapped[str] = mapped_column(String(40))
@@ -450,6 +451,8 @@ class DatabaseConfigStore(FileConfigStore):
     def _cipher(self):
         with Session(self.engine) as session:
             any_config = session.scalar(select(ModelConfiguration.id).limit(1))
+            if not any_config:
+                any_config = session.scalar(select(ImageConfiguration.id).where(ImageConfiguration.encrypted_api_key != '').limit(1))
         if not self.key_path.exists() and any_config:
             raise HTTPException(503, "数据库已有配置但本机加密文件缺失，请恢复原加密文件。")
         return super()._cipher()

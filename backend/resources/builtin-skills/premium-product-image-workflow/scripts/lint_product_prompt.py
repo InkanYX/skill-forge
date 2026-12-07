@@ -33,10 +33,10 @@ def lint(text: str, route: str) -> list[tuple[str, str]]:
         if has(text, r"\bfrom scratch\b|\bentirely new\b|\bcompletely redesign\b"):
             add_issue(issues, "error", "Local-edit route conflicts with a from-scratch or full-redesign instruction.")
     if route == "main-image":
-        if has(text, r"\b(add|include|place)\b[^.\n]{0,50}\b(text|badge|watermark|border|logo|person|prop)\b"):
-            add_issue(issues, "error", "Main-image route asks to add an element that is commonly non-compliant; confirm platform rules and remove it when inappropriate.")
-        if not has(text, r"white background|rgb\s*\(?255\s*,\s*255\s*,\s*255\)?"):
-            add_issue(issues, "warning", "Main-image route does not state a clean white background; confirm the target platform requirement.")
+        # Purpose-appropriate props and scene backgrounds are allowed. Check
+        # affirmative forbidden-element requests, not a negative exclusion list.
+        if has(text, r"(?:^|[.\n;])\s*(?:please\s+)?(?:add|include|place)\b[^.\n;]{0,50}\b(?:text|badges?|watermarks?|borders?|logos?|people|persons?|humans?|silhouettes?)\b"):
+            add_issue(issues, "error", "Main-image route asks for text, graphic decoration, branding or people; remove the conflicting instruction.")
     environment_change = has(text, r"replace only the background|replace the background|transform only the sky|change the sky|new environment")
     environment_lock = has(text, r"do not change (the )?(background|sky|environment)|preserve (the )?(background|sky|environment) exactly")
     if environment_change and environment_lock:
@@ -61,7 +61,7 @@ def lint(text: str, route: str) -> list[tuple[str, str]]:
         copy_match = re.search(r"(?ims)^\s*Exact copy\s*:(.*?)(?=^\s*Typography and graphic layout\s*:|\Z)", text)
         if copy_match and not re.search(r'[\"“][^\"”]+[\"”]', copy_match.group(1)):
             add_issue(issues, "error", "Exact copy must contain quoted final text, not instructions to invent suitable copy.")
-    elif has(text, r"\btext\b|\bdimensions?\b|\bcertifications?\b") and not has(text, r"do not generate|no generated text"):
+    elif route != "main-image" and has(text, r"\btext\b|\bdimensions?\b|\bcertifications?\b") and not has(text, r"do not generate|no generated text"):
         add_issue(issues, "warning", "Verify every rendered word, number and unit against confirmed source copy; use finished-image for a complete listing design.")
     if not has(text, r"\boutput\s*:"):
         add_issue(issues, "warning", "No explicit Output section found for size, ratio, or delivery constraints.")

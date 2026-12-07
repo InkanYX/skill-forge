@@ -1,6 +1,8 @@
 {
 	admin off
-	auto_https off
+	auto_https disable_redirects
+	skip_install_trust
+	default_sni {$SKILL_FORGE_LAN_ADDRESS}
 }
 
 http://{$SKILL_FORGE_LAN_ADDRESS}:{$SKILL_FORGE_WEB_PORT} {
@@ -14,6 +16,10 @@ http://{$SKILL_FORGE_LAN_ADDRESS}:{$SKILL_FORGE_WEB_PORT} {
 		}
 	}
 
+	@inbound path /api/integrations/saiwei/events
+	handle @inbound {
+		respond "Use the HTTPS receiver on port 8443." 426
+	}
 	handle /api/* {
 		reverse_proxy 127.0.0.1:{$SKILL_FORGE_API_PORT}
 	}
@@ -23,5 +29,27 @@ http://{$SKILL_FORGE_LAN_ADDRESS}:{$SKILL_FORGE_WEB_PORT} {
 		try_files {path} /index.html
 		header /index.html Cache-Control "no-cache"
 		file_server
+	}
+}
+
+https://{$SKILL_FORGE_LAN_ADDRESS}:{$SKILL_FORGE_INBOUND_PORT:8443} {
+	bind {$SKILL_FORGE_LAN_ADDRESS}
+	tls internal
+	request_body {
+		max_size 1MB
+	}
+	@inbound {
+		method POST
+		path /api/integrations/saiwei/events
+	}
+	handle @inbound {
+		reverse_proxy 127.0.0.1:{$SKILL_FORGE_API_PORT} {
+			transport http {
+				response_header_timeout 30s
+			}
+		}
+	}
+	handle {
+		respond 404
 	}
 }

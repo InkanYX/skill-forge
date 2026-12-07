@@ -55,7 +55,7 @@ def enqueue(store, owner, count=1, status='queued', legacy=False):
                                         revision=str(uuid4()), updated_at=now(), model_name='test-image')
             session.add(config)
             session.flush()
-            store.keys[config.id] = (config.revision, 'unit-test-key')
+            config.encrypted_api_key = store._encrypt(config, 'unit-test-key')
         for _ in range(count):
             identifier = str(uuid4())
             profile = {} if legacy else {'revision': config.revision, 'model': 'test-image',

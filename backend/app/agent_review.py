@@ -6,9 +6,11 @@ from typing import Literal
 
 from PIL import Image, ImageOps
 from pydantic import BaseModel, Field, ValidationError
+from app.visual_quality import VISUAL_REVIEW_RULES
 
 
 CHECKS = ('structure', 'quantity', 'proportion', 'material', 'color', 'text', 'lighting', 'requirements')
+VISUAL_CHECKS = ('scene', 'composition', 'content', 'style')
 REVIEW_INSTRUCTIONS = """请对照制作目标、实际提示词和参考图（如有），检查生成图。
 必须覆盖 structure（结构）、quantity（数量）、proportion（比例）、material（材质）、
 color（颜色）、text（文案）、lighting（光影）、requirements（制作要求）八项。
@@ -18,7 +20,7 @@ color（颜色）、text（文案）、lighting（光影）、requirements（制
 不适用的项目也需列出并解释。只返回 JSON，不要附加文字：
 {"status":"passed|rework|uncertain","summary":"结论",
  "checks":[{"item":"structure","status":"passed|rework|uncertain","detail":"依据"}, ...]}
-"""
+""" + '\n' + VISUAL_REVIEW_RULES
 
 
 class ReviewCheck(BaseModel):
@@ -31,6 +33,7 @@ class VisionReview(BaseModel):
     status: Literal['passed', 'rework', 'uncertain']
     summary: str = Field(min_length=1, max_length=4000)
     checks: list[ReviewCheck] = Field(min_length=1, max_length=16)
+    visual_checks: list[ReviewCheck] = Field(default_factory=list, max_length=4)
 
 
 def jpeg_preview(content: bytes) -> bytes:
@@ -45,7 +48,7 @@ def jpeg_preview(content: bytes) -> bytes:
         return output.getvalue()
 
 
-def parse_review(raw: str) -> dict:
+def parse_review(raw: str, require_visual=False) -> dict:
     """A free-form reply or an incomplete checklist can never count as passing."""
     text = raw.strip()
     if text.startswith('```') and text.endswith('```'):
@@ -63,4 +66,13 @@ def parse_review(raw: str) -> dict:
           or any(item.status != 'passed' for item in review.checks)):
         result['status'] = 'uncertain'
         result['summary'] = '质检项目存在缺失或不确定，待人工审核。' + review.summary
+    if require_visual:
+        visual = {item.item: item.status for item in review.visual_checks}
+        if any(item.status == 'rework' for item in review.visual_checks):
+            result['status'] = 'rework'
+        elif (set(visual) != set(VISUAL_CHECKS) or len(visual) != len(review.visual_checks)
+                or any(item.status != 'passed' for item in review.visual_checks)):
+            if result['status'] != 'rework': result['status'] = 'uncertain'
+            result['summary'] = '审美检查未完整通过，待人工核对。' + result['summary']
+        result['checks'].extend({**item.model_dump(), 'item': 'visual_' + item.item} for item in review.visual_checks)
     return result

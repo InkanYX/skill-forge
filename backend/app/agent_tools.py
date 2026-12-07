@@ -32,6 +32,15 @@ def _affirmative_matches(text: str, pattern: str):
         yield match
 
 
+def unfilled_prompt_variables(text: str) -> list[str]:
+    # These exact delimiters are written by visual_styles.bind_design_prompts.
+    # Keep their contents in the scan so real variables inside still fail.
+    system_markers = {'[Approved visual design v2]', '[/Approved visual design v2]'}
+    return sorted({value for value in re.findall(r'\[[^\]\n]{1,100}\]', text)
+                   if value not in system_markers and not re.fullmatch(
+                       r'\[\s*-?\d+(?:\.\d+)?(?:\s*,\s*-?\d+(?:\.\d+)?)*\s*\]', value)})
+
+
 def lint_prompt(text: str, route: str = 'general') -> list[dict]:
     """Ported from scripts/lint_product_prompt.py: text-detectable risks only."""
     issues: list[dict] = []
@@ -39,8 +48,7 @@ def lint_prompt(text: str, route: str = 'general') -> list[dict]:
     def add(severity: str, message: str) -> None:
         issues.append({'severity': severity, 'message': message})
 
-    placeholders = sorted({value for value in re.findall(r'\[[^\]\n]{1,100}\]', text)
-                           if not re.fullmatch(r'\[\s*-?\d+(?:\.\d+)?(?:\s*,\s*-?\d+(?:\.\d+)?)*\s*\]', value)})
+    placeholders = unfilled_prompt_variables(text)
     if placeholders:
         add('error', f'Unfilled bracket variables: {", ".join(placeholders[:8])}')
     if _has(text, r'exact (same )?(sellable )?sku|strict product identity') and not _has(text, r'reference\s*1|product identity reference'):

@@ -12,6 +12,7 @@ from app.skill_packages import seed_builtin, version_root
 from app.skill_store import read_text, ImportRejected
 
 DEFAULT_SKILL = 'premium-product-image-workflow'
+BUILTIN_POLICY_REVISION = 'active-builtins-1'
 COMMON_FILES = ('SKILL.md', 'references/prompt-writing-standard.md',
                 'references/prompt-composition.md', 'references/quality-gate.md')
 PURPOSE_FILES = {
@@ -24,7 +25,8 @@ PURPOSE_FILES = {
 
 
 def planning_snapshot(engine, directory, owner, snapshot, image_type):
-    """Pin the product workflow and A+ companion without upgrading frozen versions."""
+    """Resolve active built-ins while retaining personal skill selections."""
+    snapshot = refresh_builtin_snapshot(engine, directory, owner, snapshot)
     catalog = {item['skill_id']: dict(item) for item in
                [snapshot['primary'], *snapshot.get('companions', []), *snapshot.get('catalog', [])]}
     def required(name):
@@ -86,7 +88,9 @@ def select_skill(engine, directory: Path, owner, selection: dict | None = None,
                                                              SkillPackage.source == 'builtin')))
         if package is None or (package.source != 'builtin' and package.owner_id is not None and package.owner_id != owner):
             raise HTTPException(422, '请选择本人或内置的制作技能。')
-        version_id = selection.get('version_id') or package.current_version_id
+        # Built-ins follow the active release, including edits inherited from old jobs.
+        # A disabled built-in can still finish using its last available snapshot.
+        version_id = (package.current_version_id if package.source == 'builtin' else None) or selection.get('version_id') or package.current_version_id
         version = session.get(SkillVersion, version_id) if version_id else None
         if version is None or version.skill_id != package.id:
             raise HTTPException(422, '制作技能没有可用版本，请先在技能库启用版本。')
@@ -96,7 +100,7 @@ def select_skill(engine, directory: Path, owner, selection: dict | None = None,
 
 def snapshot_for(engine, directory: Path, owner, prompt: str, selection=None, inherited=None, purpose_hint='') -> dict:
     if not selection and inherited and 'catalog' in inherited:
-        return {**inherited, 'purpose': purpose_for(purpose_hint or prompt)}
+        return {**refresh_builtin_snapshot(engine, directory, owner, inherited), 'purpose': purpose_for(purpose_hint or prompt)}
     primary = select_skill(engine, directory, owner, selection, inherited)
     purpose = purpose_for(purpose_hint)
     if purpose == 'general':
@@ -114,30 +118,31 @@ def snapshot_for(engine, directory: Path, owner, prompt: str, selection=None, in
     catalog = list({item['skill_id']: item for item in [*catalog, *pinned]}.values())
     if not catalog:
         raise HTTPException(422, '没有可用制作技能，请先导入并启用技能。')
-    return {'primary': primary, 'companions': [], 'purpose': purpose, 'catalog': catalog,
+    return {'primary': primary, 'companions': [], 'purpose': purpose, 'catalog': catalog, 'builtin_policy_revision': BUILTIN_POLICY_REVISION,
             'pinned': [item['skill_id'] for item in pinned], 'allow_auto': allow_auto,
             'selection_mode': 'manual' if pinned else 'auto'}
 
 
 def inherit_companions(snapshot: dict, previous: dict) -> dict:
     old = {item['skill_id']: item for item in previous.get('companions', [])}
-    return {**snapshot, 'companions': [old.get(item['skill_id'], item) for item in snapshot.get('companions', [])]}
+    return {**snapshot, 'companions': [item if item['name'] in (DEFAULT_SKILL, 'amazon-a-plus') else old.get(item['skill_id'], item) for item in snapshot.get('companions', [])]}
 
 
 def refresh_builtin_snapshot(engine, directory: Path, owner, snapshot: dict) -> dict:
-    """Explicit upgrade only; retain scope, personal versions and archived snapshots."""
+    """Resolve active built-ins without changing historical records or personal versions."""
     def refresh(item):
         if not item:
             return item
         with Session(engine) as session:
             package = session.get(SkillPackage, item['skill_id'])
-            builtin = package is not None and package.source == 'builtin'
+            builtin = package is not None and package.source == 'builtin' and package.current_version_id is not None
         return select_skill(engine, directory, owner, {'skill_id': item['skill_id']}) if builtin else dict(item)
     result = dict(snapshot)
     result['primary'] = refresh(snapshot.get('primary'))
     for key in ('catalog', 'companions'):
         if key in snapshot:
             result[key] = [refresh(item) for item in snapshot[key]]
+    result['builtin_policy_revision'] = BUILTIN_POLICY_REVISION
     return result
 
 

@@ -3,6 +3,8 @@ import re
 
 
 def project_image_type(settings):
+    if settings.get('image_type') in ('listing', 'a_plus', 'detail'):
+        return settings['image_type']
     selected = (settings.get('learning') or {}).get('image_type', 'any')
     if selected != 'any':
         return selected
@@ -12,6 +14,13 @@ def project_image_type(settings):
     if re.search(r'套图|商品图|产品图|listing', goal, re.I):
         return 'listing'
     return 'any'
+
+
+def resolved_shot_size(settings, size='default'):
+    """Use a concrete canvas for typed plans; explicit shot dimensions win."""
+    if size and size != 'default':
+        return size
+    return {'listing': '2000x2000', 'a_plus': '1464x600'}.get(project_image_type(settings), 'default')
 
 
 def main_shot_ids(settings, brief):

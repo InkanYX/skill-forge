@@ -31,6 +31,22 @@ try {
     if ($LASTEXITCODE -ne 0) { throw 'PostgreSQL backup failed; no service was stopped.' }
     docker cp "skill-forge-postgres:/tmp/$backupName" (Join-Path $backupDirectory $backupName)
     if ($LASTEXITCODE -ne 0) { throw 'Backup copy failed; no service was stopped.' }
+    # Preserve the encryption material together with each database snapshot.
+    $configBackup = Join-Path $backupDirectory ([IO.Path]::GetFileNameWithoutExtension($backupName) + '-configuration')
+    New-Item -ItemType Directory -Path $configBackup -Force | Out-Null
+    Copy-Item -LiteralPath (Join-Path $RuntimeRoot 'deployment.env') -Destination $configBackup
+    $receiverToken = Join-Path $RuntimeRoot 'secrets\saiwei-receiver.token'
+    if (Test-Path -LiteralPath $receiverToken) {
+        Copy-Item -LiteralPath $receiverToken -Destination (Join-Path $configBackup 'saiwei-receiver.token')
+    }
+    foreach ($relativeKey in @('config-encryption.key', 'admin-integrations\config-encryption.key')) {
+        $sourceKey = Join-Path $env:SKILL_FORGE_DATA_DIR $relativeKey
+        if (Test-Path -LiteralPath $sourceKey) {
+            $keyDestination = Join-Path $configBackup $relativeKey
+            New-Item -ItemType Directory -Path (Split-Path -Parent $keyDestination) -Force | Out-Null
+            Copy-Item -LiteralPath $sourceKey -Destination $keyDestination
+        }
+    }
     & (Join-Path $PSScriptRoot 'stop.ps1') -Component Api
     Push-Location -LiteralPath $BackendRoot
     try {

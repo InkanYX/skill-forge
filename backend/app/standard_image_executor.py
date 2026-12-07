@@ -10,6 +10,7 @@ from pathlib import Path
 from PIL import Image, ImageOps
 from app.image_provider import GenerationError, MAX_IMAGE, MAX_PIXELS
 from app.image_configurations import RULES
+from app.image_quality_defaults import image_parameters
 
 BACKEND = Path(__file__).resolve().parents[1]
 CLI = BACKEND / 'vendor/imagegen/image_gen.py'
@@ -78,7 +79,7 @@ def execute_compatible(directory, profile, key, prompt, reference):
     model = profile.get('model', '')
     if not model: raise GenerationError('未配置生图模型，未提交图片请求。')
     mode = 'edit' if reference is not None else 'generate'
-    parameters = profile.get('parameters', {})
+    parameters = image_parameters(model, profile.get('parameters'))
     started = time.monotonic()
     raw = generate_image(profile['base_url'], key, model, prompt, 'default', reference,
         request_parameters=parameters, endpoint_path=profile.get('edit_path' if reference is not None else 'generation_path'),

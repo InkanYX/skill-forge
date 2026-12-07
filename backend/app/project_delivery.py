@@ -1,4 +1,4 @@
-"""Explicit mobile re-layout and immutable, credential-free workflow cases."""
+"""Explicit desktop/mobile re-layout and immutable, credential-free workflow cases."""
 import hashlib
 import json
 import shutil
@@ -79,6 +79,24 @@ def mobile_prompt(shot):
         f'Verified selling point: {shot.get("selling_point", "")}\nExact copy:\n{shot.get("copy", "")}')
 
 
+def desktop_prompt(shot):
+    return ('Edit the supplied mobile A+ artwork into a newly composed Premium A+ desktop finished image. '
+        'Target layout 1464x600 pixels, aspect ratio 61:25. '
+        'Image 1 is the actual mobile editing target and campaign reference; remaining images are product identity references. '
+        'Identity photos override generated artwork for geometry. Preserve the same SKU, color, parts, accepted corrections, '
+        'topic, campaign typography and exact copy, numbers, units and qualifications. '
+        'Independently recompose the scene, camera and text for a wide desktop banner. '
+        'Use horizontal space for an immersive complete product scene, readable evidence and balanced typography. '
+        'Where appropriate arrange complete state comparisons side by side, steps as a readable horizontal sequence, '
+        'and large material details alongside the main scene. The topic determines the layout; do not force identical cards. '
+        'Replace vertical stacking and phone-only coordinates with a deliberate wide composition. '
+        'Do not stretch, crop away product or copy, add blank borders, or paste the mobile image into the banner. '
+        'Preserve essential conditions and warnings. Do not invent product capabilities or accessories. '
+        'Render all approved text in the image.\n'
+        f'Topic: {shot["name"]}\nObjective: {shot.get("objective", "")}\n'
+        f'Verified selling point: {shot.get("selling_point", "")}\nExact copy:\n{shot.get("copy", "")}')
+
+
 def build_delivery_router(store):
     router = APIRouter(prefix='/api', tags=['project-delivery'])
 
@@ -87,24 +105,43 @@ def build_delivery_router(store):
 
     @router.post('/creation-projects/{project_id}/mobile', status_code=202)
     def mobile(project_id: UUID, value: MobileInput, request: Request):
+        return adapt(project_id, value, request, 'mobile')
+
+    @router.post('/creation-projects/{project_id}/desktop', status_code=202)
+    def desktop(project_id: UUID, value: MobileInput, request: Request):
+        return adapt(project_id, value, request, 'desktop')
+
+    def adapt(project_id, value, request, device):
         require_db()
+        to_desktop = device == 'desktop'
+        label = '电脑版' if to_desktop else '手机版'
+        source_label = '手机' if to_desktop else '桌面'
+        source_key = device + '_source'
+        size = '1464x600' if to_desktop else '1200x900'
         with LOCK, Session(store.engine) as session, session.begin():
             existing = session.get(CreationExecution, str(value.request_id))
             if existing:
                 target, data = load_project(session, existing.project_id, request.state.image_owner)
-                if data.get('mobile_source', {}).get('project_id') != str(project_id):
+                link = data.get(source_key) or {}
+                if link.get('project_id') != str(project_id) or link.get('batch_id') != str(value.batch_id):
                     raise HTTPException(409, '提交标识已被使用。')
                 return project_view(session, target)
             source, data = load_project(session, project_id, request.state.image_owner, value.revision)
             require_edit(source); check_idle(session, source.id)
-            if data.get('mobile_source'):
+            if not to_desktop and data.get('mobile_source'):
                 raise HTTPException(409, '当前已是手机版方案，请从桌面原方案发起。')
             batch = next((b for b in normalize_batches(data.get('batches',[])) if b['execution_id']==str(value.batch_id)), None)
-            if not batch or not batch['job_ids']: raise HTTPException(422, '请选择一个完整的桌面生成版本。')
+            if not batch or not batch['job_ids']: raise HTTPException(422, f'请选择一个完整的{source_label}生成版本。')
             jobs = [session.get(ImageJob, identifier) for identifier in batch['job_ids']]
             if any(not j or j.task_id != source.id or j.deleted_at or j.status != 'succeeded' for j in jobs):
-                raise HTTPException(409, '此版本尚未全部成功或有图片被删除，请先补齐桌面图片。')
-            if any(j.size != '1464x600' for j in jobs):
+                raise HTTPException(409, f'此版本尚未全部成功或有图片被删除，请先补齐{source_label}图片。')
+            if to_desktop:
+                from app.image_purpose import project_image_type
+                if project_image_type(data) != 'a_plus':
+                    raise HTTPException(422, '此入口仅适用于手机端 A+，不能将商品套图转换为 A+。')
+                if any(j.size not in ('600x450', '900x675', '1200x900') for j in jobs):
+                    raise HTTPException(422, '请选择600×450、900×675或1200×900的手机端A+版本。')
+            elif any(j.size != '1464x600' for j in jobs):
                 raise HTTPException(422, '此入口适用于1464×600的桌面A+版本。')
             current = store.get(request.state.image_owner)
             model = value.image_model or (current or {}).get('image_model_name')
@@ -112,7 +149,7 @@ def build_delivery_router(store):
                 raise HTTPException(409, '请先配置图片模型和运行时密钥。')
             profile = store.snapshot(request.state.image_owner, current['id'])
             if any(json.loads(j.execution_profile).get('base_url') != profile['base_url'] for j in jobs):
-                raise HTTPException(409, '当前服务商与桌面图片来源不同，请先恢复原服务商连接。')
+                raise HTTPException(409, '当前服务商与来源图片不同，请先恢复原服务商连接。')
             profile.update(model=model, parameters=current.get('model_settings',{}).get(model,{}).get('request_parameters',{}),
                 capabilities=current.get('model_settings',{}).get(model,{}).get('capabilities',{}))
             if current.get('auto_review'):
@@ -123,19 +160,27 @@ def build_delivery_router(store):
                 raise HTTPException(422, '所选模型未开启图片编辑能力。')
             verified_edit = isinstance(edit_capability,dict) and edit_capability.get('state') == 'supported'
             if not verified_edit and not all(j.mode == 'edit' and j.model_name == model for j in jobs):
-                raise HTTPException(409, '请先在模型配置中确认该模型的图片编辑能力，再制作手机版。')
+                raise HTTPException(409, f'请先在模型配置中确认该模型的图片编辑能力，再制作{label}。')
             original = json.loads(jobs[0].execution_profile)
             docs = original.get('source_documents') or data.get('active',{})
             brief = session.get(CreationDocument, docs.get('brief',''))
             prompt_doc = session.get(CreationDocument, docs.get('prompts',''))
-            if not brief or not prompt_doc: raise HTTPException(409, '桌面版本缺少锁定的图需和提示词。')
+            if not brief or not prompt_doc or brief.project_id != source.id or prompt_doc.project_id != source.id:
+                raise HTTPException(409, '来源版本缺少锁定的图需和提示词。')
             shots = {s['id']:s for s in json.loads(brief.content)['shots']}
             prompt_items = {p['shot_id']:p for p in json.loads(prompt_doc.content)['prompts']}
             shot_ids = batch.get('shot_ids') or list(prompt_items)
-            if len(shot_ids) != len(jobs) or any(i not in shots or i not in prompt_items for i in shot_ids):
-                raise HTTPException(409, '桌面版本图号映射不完整，无法安全批量适配。')
+            if len(shot_ids) != len(jobs) or len(set(shot_ids)) != len(shot_ids) or any(i not in shots or i not in prompt_items for i in shot_ids):
+                raise HTTPException(409, '来源版本图号映射不完整，无法安全批量适配。')
+            source_refs = set(session.scalars(select(CreationMaterial.id).where(CreationMaterial.project_id == source.id)))
+            for shot_id, job in zip(shot_ids, jobs):
+                refs = prompt_items[shot_id]['reference_ids']
+                if len(refs)>7: raise HTTPException(422,'单张适配参考图超过8张，请先缩减来源方案参考范围。')
+                if set(refs) - source_refs: raise HTTPException(409, '来源参考资料缺失，未提交适配任务。')
+                if not artifact(store.directory,job.id,'result.png').is_file():
+                    raise HTTPException(409,f'{source_label}原图文件缺失，未提交{label}任务。')
             target_id = str(uuid4())
-            target = CreationProject(id=target_id,title=(source.title+' · 手机版')[:120],kind=source.kind,
+            target = CreationProject(id=target_id,title=(source.title+' · '+label)[:120],kind=source.kind,
                 source_product_id=source.source_product_id,owner_id=request.state.image_owner,revision=1,
                 content='{}',created_at=now(),updated_at=now())
             session.add(target)
@@ -143,22 +188,27 @@ def build_delivery_router(store):
             target_data = json.loads(json.dumps(data))
             target_data['visual_style_snapshot'] = original.get('visual_style')
             target_data['visual_style'] = (original.get('visual_style') or {}).get('selection')
-            target_data['learning'] = {**(data.get('learning') or {}),'device':'mobile','image_type':'a_plus'}
-            target_data.update(active={},messages=[],batches=[],mobile_source={'project_id':source.id,
-                'batch_id':str(value.batch_id),'job_ids':[j.id for j in jobs]}, image_count=len(jobs),
-                image_model=model, stage='images',goal=data.get('goal','')+'\n手机版A+：4:3独立重排，保留桌面版本。')
+            target_data['learning'] = {**(data.get('learning') or {}),'device':device,'image_type':'a_plus'}
+            target_data.pop('mobile_source', None)
+            target_data.pop('desktop_source', None)
+            target_data.update(active={},messages=[],batches=[], **{source_key:{'project_id':source.id,
+                'batch_id':str(value.batch_id),'job_ids':[j.id for j in jobs]}}, image_count=len(jobs),
+                image_model=model, stage='images',goal=data.get('goal','')+(
+                    '\n电脑版A+：1464×600独立横版重排，保留手机版本。' if to_desktop else '\n手机版A+：4:3独立重排，保留桌面版本。'))
             new_shots, new_prompts = [], []
             for shot_id, job in zip(shot_ids,jobs):
                 shot = json.loads(json.dumps(shots[shot_id])); desktop = artifact(store.directory,job.id,'result.png')
-                if not desktop.is_file(): raise HTTPException(409,'桌面原图文件缺失，未提交手机版任务。')
+                if not desktop.is_file(): raise HTTPException(409,f'{source_label}原图文件缺失，未提交{label}任务。')
                 raw = desktop.read_bytes(); ref_id = str(uuid4())
                 path = material_path(store.directory,target_id,ref_id); path.parent.mkdir(parents=True,exist_ok=True); path.write_bytes(raw)
                 from app.creation_materials import inspect_material
                 _, mime, pages = inspect_material(raw,desktop.name)
-                session.add(CreationMaterial(id=ref_id,project_id=target_id,name=shot['name']+' · 桌面原图',kind='排版参考',
+                session.add(CreationMaterial(id=ref_id,project_id=target_id,name=shot['name']+' · '+source_label+'原图',kind='排版参考',
                     media_type=mime,digest=hashlib.sha256(raw).hexdigest(),size=len(raw),pages=pages,created_at=now()))
+                if any(r not in mapping for r in prompt_items[shot_id]['reference_ids']):
+                    raise HTTPException(409, '来源参考资料缺失，未提交适配任务。')
                 identity_refs = [mapping[r] for r in prompt_items[shot_id]['reference_ids']]
-                if len(identity_refs)>7: raise HTTPException(422,'单张参考图超过8张，请先缩减桌面方案参考范围。')
+                if len(identity_refs)>7: raise HTTPException(422,'单张参考图超过8张，请先缩减来源方案参考范围。')
                 shot.update(size='1200x900',reference_ids=[ref_id,*identity_refs],
                     layout='手机端4:3独立重排；大主体、清晰文案、保留场景纵深；不裁切桌面横幅。原图编排意图：'+shot.get('layout',''),
                     notes='基于桌面图片 '+job.id+'，桌面图作编辑目标及风格参考，实拍作商品身份依据。')
@@ -167,10 +217,27 @@ def build_delivery_router(store):
                         'composition': '手机端4:3独立重排，大主体和易读负空间；不沿用桌面坐标。原构图意图：'+shot['design']['composition'][:950],
                         'typography': '手机宽375像素可读，重新安排文字位置与字号，保留所有准确文案和条件。原文字层级意图：'+shot['design']['typography'][:950],
                         'rationale': '继承桌面确认的风格与产品事实，独立适配手机端图文布局；不裁切或压缩横幅。'}
+                if to_desktop:
+                    shot.update(size=size,
+                        layout='桌面端1464×600独立横版重排；完整沉浸场景与可读文案，按主题规划横向阅读路径，不拉伸或裁切手机图。',
+                        notes='基于手机图片 '+job.id+'，手机成图作编辑目标及风格参考，产品原件作身份和结构依据。')
+                    if shot.get('design'):
+                        shot['design'].update(
+                            composition='桌面端61:25独立构图，产品、场景与文案形成明确横向层次；不沿用手机端堆叠坐标。',
+                            typography='横版标题、正文与条件清晰分层，保留全部准确文案、单位及限定条件。',
+                            rationale='继承手机端已认可的风格与产品事实，独立设计横版空间；不拉伸、裁切或加空白边。')
+                if shot.get('production'):
+                    shot['production']['layout_and_mobile'] = shot['layout']
+                    original_roles = {mapping[role['material_id']]:role for role in shots[shot_id]['production'].get('reference_roles', []) if role['material_id'] in mapping}
+                    shot['production']['reference_roles'] = [
+                        {'material_id':ref_id,'role':'style','usage':f'{source_label}成图作为编辑目标和风格依据；产品几何以原件为准。'},
+                        *[{**original_roles.get(ref, {'role':'product','usage':'核对真实产品身份与结构。'}),
+                           'material_id':ref} for ref in identity_refs]]
                 new_shots.append(shot)
                 style_rules = (target_data.get('visual_style_snapshot') or {}).get('rules','')
-                new_prompts.append({'shot_id':shot_id,'prompt':mobile_prompt(shot)+'\nMobile layout intent: '+shot['layout']
-                    + ('\nConfirmed campaign direction (adapt layout for mobile): '+style_rules if style_rules else ''),'reference_ids':shot['reference_ids']})
+                new_prompts.append({'shot_id':shot_id,'prompt':(desktop_prompt if to_desktop else mobile_prompt)(shot)
+                    + ('\nDesktop layout intent: ' if to_desktop else '\nMobile layout intent: ')+shot['layout']
+                    + ('\nConfirmed campaign style (recompose for the target layout): '+style_rules if style_rules else ''),'reference_ids':shot['reference_ids']})
             analysis = session.get(CreationDocument,docs.get('analysis',''))
             previous = {'brief':{'shots':new_shots},'prompts':{'prompts':new_prompts}}
             from app.visual_styles import bind_design_prompts
@@ -206,14 +273,21 @@ def build_delivery_router(store):
                 return case_view(prior)
             project,data=load_project(session,project_id,request.state.image_owner,value.revision)
             require_edit(project); check_idle(session,project.id)
-            desktop_id=data.get('mobile_source',{}).get('project_id',project.id)
-            related=[]
+            # Include both directions and repeated adaptations in one owner-scoped family.
+            candidates = {}
             for candidate in session.scalars(select(CreationProject).where(CreationProject.owner_id==project.owner_id)):
                 candidate_data=json.loads(candidate.content)
-                if candidate.id==desktop_id or candidate_data.get('mobile_source',{}).get('project_id')==desktop_id:
-                    check_idle(session,candidate.id)
-                    related.append(candidate)
-            if project.id not in [p.id for p in related]: related.append(project)
+                candidates[candidate.id] = (candidate, {link.get('project_id') for key in ('mobile_source','desktop_source')
+                    if (link := candidate_data.get(key))})
+            family = {project.id}
+            while True:
+                expanded = family | {identifier for identifier, (_, links) in candidates.items()
+                    if identifier in family or links & family}
+                expanded |= {parent for identifier in family for parent in candidates.get(identifier, (None, set()))[1] if parent in candidates}
+                if expanded == family: break
+                family = expanded
+            related = [candidate for identifier, (candidate, _) in candidates.items() if identifier in family]
+            for candidate in related: check_idle(session,candidate.id)
             project_ids=[p.id for p in related]
             jobs=list(session.scalars(select(ImageJob).where(ImageJob.task_id.in_(project_ids),ImageJob.deleted_at.is_(None)).order_by(ImageJob.created_at,ImageJob.task_index)))
             if not any(j.status=='succeeded' for j in jobs): raise HTTPException(409,'请先完成至少一张图片。')

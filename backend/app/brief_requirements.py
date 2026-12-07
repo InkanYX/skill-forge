@@ -51,5 +51,7 @@ def validate_cards(content):
         roles = [item.material_id for item in card.reference_roles]
         if len(roles) != len(set(roles)) or set(roles) != set(shot.get('reference_ids', [])):
             raise ValueError(f'{shot["name"]}：参考角色需与所选参考图逐一对应。')
+        if card.reference_roles and all(item.role == 'style' for item in card.reference_roles):
+            raise ValueError(f'{shot["name"]}：不能只传风格参考，请同时选择真实产品原件并标明产品角色。')
         if not shot.get('design'):
             raise ValueError(f'{shot["name"]}：需补全逐张构图、机位、空间、光线与文字设计。')

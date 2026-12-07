@@ -1,4 +1,5 @@
 import json
+from unittest.mock import patch
 from uuid import uuid4
 
 import pytest
@@ -85,6 +86,50 @@ def test_chained_and_multiple_shot_retries_preserve_slots(project_setup):
     assert retry(client, originals[0]).status_code == 409
 
 
+@pytest.mark.parametrize('use_image_default', [True, False])
+def test_retry_uses_current_model_and_parameters_even_when_old_model_removed(project_setup, use_image_default):
+    client, store, engine, directory, _ = project_setup
+    source = submitted(project_setup)
+    first = source['images'][0]['id']
+    assert process_standard_one(store, fail)
+    assert process_standard_one(store, executor)
+    original = client.get('/api/image-jobs/' + first).json()
+    config = client.get('/api/image-configs').json()
+    model = 'gpt-image-2.5-sunburst'
+    parameters = {'quality': 'high', 'output_format': 'png'}
+    response = client.put('/api/image-configs', json={
+        'base_url': config['base_url'], 'model_name': 'planner' if use_image_default else model,
+        'model_names': ['planner', model], 'image_model_name': model if use_image_default else '',
+        'model_options': {model: {'request_parameters': parameters}}})
+    assert response.status_code == 200, response.text
+    request_id = str(uuid4())
+    response = retry(client, first, request_id)
+    assert response.status_code == 202, response.text
+    created = response.json()
+    assert created['model_name'] == created['execution_profile']['model'] == model
+    assert created['execution_profile']['parameters'] == {**parameters, 'size': original['size']}
+    assert created['prompt'] == original['prompt']
+    assert created['mode'] == original['mode'] == 'edit'
+    assert created['execution_profile']['reference_manifest'] == original['execution_profile']['reference_manifest']
+    for name in ('reference.png', 'reference-2.png'):
+        assert artifact(directory, created['id'], name).read_bytes() == artifact(directory, first, name).read_bytes()
+    batch = client.get('/api/creation-projects/' + source['id']).json()['batches'][0]
+    assert batch['execution_id'] == source['batches'][0]['execution_id']
+    assert batch['job_ids'][0] == created['id']
+    calls = []
+    def updated_executor(target, profile, key, prompt, reference):
+        calls.append(profile['model'])
+        assert profile['parameters'] == parameters
+        assert prompt == original['prompt'] and reference
+        return executor(target, profile, key, prompt, reference)
+    assert process_standard_one(store, updated_executor, preparer=lambda *args: pytest.fail('must reuse prompt'))
+    assert calls == [model]
+    assert retry(client, first, request_id).json()['id'] == created['id']
+    unchanged = client.get('/api/image-jobs/' + first).json()
+    assert unchanged['model_name'] == original['model_name']
+    assert unchanged['execution_profile'] == original['execution_profile']
+
+
 @pytest.mark.parametrize('state', ['queued', 'running', 'unknown', 'succeeded'])
 def test_nonfailed_state_cannot_be_retried(project_setup, state):
     client, store, engine, directory, _ = project_setup
@@ -156,7 +201,9 @@ def test_runtime_key_and_provider_connection_checked_without_switching(project_s
     assert process_standard_one(store, fail)
     keys = store.keys.copy()
     store.keys.clear()
-    assert retry(client, first).status_code == 409
+    assert client.get('/api/image-configs').json()['has_api_key']
+    with patch.object(store, 'key', return_value=None):
+        assert retry(client, first).status_code == 409
     store.keys.update(keys)
     response = client.put('/api/image-configs', json={'base_url':'https://different.example/v1', 'api_key':KEY,
         'model_name':'image-editor', 'model_names':['planner','image-editor']})
@@ -261,7 +308,10 @@ def test_inline_revision_unknown_retry_stays_in_batch_and_unblocks_creation(proj
         assert session.get(AgentRun, run_id).status == 'waiting_images'
     assert process_standard_one(store, executor, reviewer=lambda *args, **kwargs: {'status':'passed', 'checks':[], 'summary':'通过'})
     with Session(engine) as session:
-        assert session.get(AgentRun, run_id).status == 'needs_review'
+        # The latest replacement has a passing review for this run; historical
+        # unknown attempts stay auditable but do not block final delivery.
+        assert session.get(AgentRun, run_id).status == 'succeeded'
+        assert json.loads(session.get(ImageJob, replacement['id']).execution_result)['agent_review']['status'] == 'passed'
         assert session.get(AgentRun, run_id).image_calls == 2
         assert session.get(ImageJob, edit['id']).status == 'unknown'
     assert client.get('/api/image-jobs/'+edit['id']).json() == original
@@ -290,5 +340,7 @@ def test_skill_retry_failure_can_retry_again_and_sync_latest_attempt(workflow):
     assert process_standard_one(store, executor)
     with Session(engine) as session:
         run = session.get(AgentRun, images[0]['task_id'])
-        assert run.status == 'needs_review'
+        assert run.status == 'succeeded'
+        reviewed = session.get(ImageJob, second.json()['id'])
+        assert json.loads(reviewed.execution_result)['agent_review']['status'] == 'passed'
         assert run.image_calls == 7

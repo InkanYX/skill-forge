@@ -33,7 +33,7 @@ def test_design_binding_is_visible_idempotent_and_uses_frozen_snapshot():
     result=bind_design_prompts(original,brief,snapshot,{'scene'})
     prompt=result['prompts'][0]['prompt']
     assert '低机位广角全景' in prompt and json.dumps(snapshot['rules'],ensure_ascii=False) in prompt
-    assert 'no added text, icons' in prompt
+    assert 'no readable text, icons' in prompt
     assert original['prompts'][0]['prompt']=='Show complete product. No added text.'
     assert bind_design_prompts(result,brief,snapshot,{'scene'})==result
     changed=copy.deepcopy(brief);changed['shots'][0]['design']['lighting']='右侧柔光，阴影向左'
@@ -76,3 +76,20 @@ def test_explicit_upgrade_preserves_history_and_requires_reconfirmation(project_
     assert all(DESIGN_START in p['prompt'] for p in prompts['prompts'])
     upgraded=confirm(client,upgraded,'prompts')
     assert upgraded['documents']['prompts']['content']==prompts
+
+
+def test_frozen_main_contract_does_not_gain_new_scene_policy():
+    snapshot = {**snapshot_style({'preset': 'cinematic'}), 'version': '2.1.0',
+                'rules': 'Historical white studio product, no props.'}
+    original = {'prompts': [{'shot_id': 'scene', 'prompt': 'White studio product. No props.'}]}
+    result = bind_design_prompts(original, {'shots': [shot()]}, snapshot, {'scene'})
+    assert 'Product-only main image:' in result['prompts'][0]['prompt']
+    assert 'Scene-first main image:' not in result['prompts'][0]['prompt']
+    assert bind_design_prompts(result, {'shots': [shot()]}, snapshot, {'scene'}) == result
+
+
+def test_main_scene_boundary_is_not_added_to_aplus_or_listing_details():
+    snapshot = snapshot_style({'preset': 'cinematic'})
+    original = {'prompts': [{'shot_id': 'scene', 'prompt': 'Approved headline and garden furniture.'}]}
+    result = bind_design_prompts(original, {'shots': [shot()]}, snapshot)
+    assert 'Scene-first main image:' not in result['prompts'][0]['prompt']

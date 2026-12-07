@@ -73,6 +73,9 @@ class RankedSellingPoint(BaseModel):
     product_evidence: str = Field(default='', max_length=2000)
     material_ids: list[str] = Field(default_factory=list, max_length=10)
     uses_product_description: bool = False
+    user_confirmed: bool = False
+    confirmation_previous_title: str = Field(default='', max_length=200)
+    confirmation_previous_limits: str = Field(default='', max_length=1500)
     review_ids: list[str] = Field(default_factory=list, max_length=200)
     reviewed_review_ids: list[str] = Field(default_factory=list, max_length=200)
     review_mentions: list[ReviewMention] = Field(default_factory=list, max_length=200)
@@ -277,12 +280,50 @@ def research_context(report):
         'reviews': report['reviews']}
 
 
+def confirm_enabled_points(content):
+    """Only call for a human document save/confirmation, never model output."""
+    from copy import deepcopy
+    value = deepcopy(content)
+    points = value.get('ranked_selling_points') or []
+    if not isinstance(points, list):
+        return value  # Let the document schema report malformed input as 422.
+    for point in points:
+        if not isinstance(point, dict):
+            continue
+        point['user_confirmed'] = point.get('priority', 'VERIFY') != 'VERIFY'
+    return value
+
+
+def normalize_confirmed_point(point):
+    """Retain superseded verification notes for audit, separate from active limits."""
+    if not point.get('user_confirmed') or point.get('priority') == 'VERIFY':
+        return
+    title = point['title']
+    clean_title = re.sub(r'^\s*(?:待核实|待验证|待确认)\s*[：:]?\s*', '', title)
+    limits = point.get('expression_limits', '')
+    pending = clean_title != title or any(text in limits for text in (
+        '补证前', '需先核实', '需先验证', '缺少当前产品的明确资料依据'))
+    if not pending:
+        return
+    point['confirmation_previous_title'] = point.get('confirmation_previous_title') or title
+    point['confirmation_previous_limits'] = point.get('confirmation_previous_limits') or limits
+    point['title'] = clean_title or title
+    point['expression_limits'] = (
+        '用户已确认该卖点适用于当前产品，应按当前优先级安排展示，无需补传依据。'
+        '仅采用用户确认的定性能力；未明确提供的风速、雪载、防水或UV等级、认证、年限等具体指标不得编造，'
+        '不扩大为100%、永不、极端天气安全等绝对承诺。历史待核实备注仅供追溯，不再作为停用此卖点的理由。')
+
+
 def validate_ranked_points(content, materials, goal, report, *, auto_rank=False):
-    """Only genuine local evidence and retrieved review IDs can support priorities."""
+    """Keep citations authentic; accept explicit human confirmation without uploads."""
     allowed_materials = {item['id'] for item in materials}
     reviews = {review['id']: review for review in (report or {}).get('reviews', [])}
     ids = set()
     for point in content.get('ranked_selling_points') or []:
+        # Only document edits can carry a human confirmation. Model output
+        # cannot promote its own unsupported claims to user-confirmed facts.
+        if auto_rank: point['user_confirmed'] = False
+        normalize_confirmed_point(point)
         if point['id'] in ids:
             raise ValueError('卖点标识不能重复。')
         ids.add(point['id'])
@@ -324,11 +365,17 @@ def validate_ranked_points(content, materials, goal, report, *, auto_rank=False)
             'status': 'complete' if reviews and reviewed == reviews.keys() else 'partial' if reviewed else 'unannotated',
             'groups': groups, 'own_negative_review_ids': [identifier for identifier, mention in mentions.items()
                 if reviews[identifier].get('role') == 'own' and mention['sentiment'] in ('negative', 'mixed')]}
-        if not point['product_evidence'].strip() or not (point['material_ids'] or (goal.strip() and point['uses_product_description'])):
+        if not point.get('user_confirmed') and (not point['product_evidence'].strip() or not (point['material_ids'] or (goal.strip() and point['uses_product_description']))):
             point['priority'] = 'VERIFY'
             warning = '缺少当前产品的明确资料依据，需先核实，不能直接作为性能承诺。'
             if not point['expression_limits'].startswith(warning):
                 point['expression_limits'] = (warning + point['expression_limits'])[:1500]
+        elif point.get('user_confirmed'):
+            warning = '缺少当前产品的明确资料依据，需先核实，不能直接作为性能承诺。'
+            point['expression_limits'] = point['expression_limits'].removeprefix(warning)
+    if not auto_rank and content.get('ranked_selling_points'):
+        content['selling_points'] = '\n'.join(f"{index + 1}. [{point['priority']}] {point['title']}"
+            for index, point in enumerate(content['ranked_selling_points']) if point['priority'] != 'VERIFY')
     if auto_rank:
         points = content.get('ranked_selling_points') or []
         # Compare frequencies only when every point was assessed against the same full sample.

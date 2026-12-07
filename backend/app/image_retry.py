@@ -84,8 +84,15 @@ def retry_job(engine, directory, configs, source_id, request_id, owner, provider
         current = configs.snapshot(owner, source.config_id)
         if any(current.get(key) != profile.get(key) for key in ('base_url', 'generation_path', 'edit_path')):
             raise HTTPException(409, '服务商地址或接口路径已改变，请确认后重新提交，不能自动更换接口重试。')
-        if source.model_name not in current['models']:
-            raise HTTPException(409, '原生图模型已从配置移除，请先恢复该模型后重试。')
+        model = current.get('image_model_name') or current.get('model')
+        if not model or model not in current['models']:
+            raise HTTPException(409, '请先在模型配置中选择并保存当前生图模型，再重试。')
+        options = current.get('model_settings', {}).get(model, {})
+        parameters = options.get('request_parameters', current['parameters'] if model == current['model'] else {})
+        capabilities = options.get('capabilities', current.get('capabilities', {}) if model == current['model'] else {})
+        operation = 'edit' if source.mode == 'edit' else 'generate'
+        if capabilities.get(operation, {}).get('state') == 'unsupported':
+            raise HTTPException(422, '当前配置的生图模型不支持本次图片操作，请更换模型或重新验证后重试。')
         references = []
         if source.mode == 'edit':
             count = max(1, len(profile.get('reference_manifest', [])))
@@ -94,7 +101,9 @@ def retry_job(engine, directory, configs, source_id, request_id, owner, provider
                 if not path.is_file():
                     raise HTTPException(409, '原始参考图缺失，未改成无参考重画。')
                 references.append((path.name, path.read_bytes()))
-        profile.update(revision=current['revision'], retry_source_job_id=source_id)
+        profile.update(revision=current['revision'], retry_source_job_id=source_id,
+            model=model, parameters=parameters, capabilities=capabilities,
+            image_model_name=current.get('image_model_name', ''))
         # Preserve the human acknowledgement without rewriting the uncertain record.
         profile.pop('retry_confirmation', None)
         if source.status == 'unknown':
@@ -124,9 +133,12 @@ def retry_job(engine, directory, configs, source_id, request_id, owner, provider
                     (target_dir / name).write_text(json.dumps(record, ensure_ascii=False), encoding='utf-8')
                 else:
                     (target_dir / name).write_bytes(path.read_bytes())
+        from app.image_purpose import resolved_shot_size
+        size = resolved_shot_size({'learning': {'image_type': profile.get('image_type', 'any')}}, source.size)
+        if size != 'default': profile.setdefault('parameters', {})['size'] = size
         row = ImageJob(id=identifier, request_id=request_id, fingerprint=source.fingerprint,
-            config_id=source.config_id, config_name=source.config_name, base_url=source.base_url,
-            encrypted_key='', model_name=source.model_name, prompt=source.prompt, size=source.size,
+            config_id=source.config_id, config_name=current['name'], base_url=source.base_url,
+            encrypted_key='', model_name=model, prompt=source.prompt, size=size,
             mode=source.mode, status='queued', message='单张重试已排队，最多尝试 3 次；原记录保留。',
             created_at=now(), updated_at=now(), owner_id=source.owner_id,
             task_id=task_id, task_index=(session.scalar(select(func.max(ImageJob.task_index)).where(ImageJob.task_id == task_id)) or 0) + 1,

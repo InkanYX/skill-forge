@@ -222,6 +222,14 @@ def create_jobs(engine, directory, config_id, model_name, prompt, size, request_
             if any(len(plan['prompt']) > 32000 for plan in plans):
                 raise HTTPException(422, '部分图片合并后的要求过长，请精简公共要求或模板。')
         if standard_config:
+            if standard_config.get('image_model_name') and not standard_config.get('verification'):
+                selected = standard_config['image_model_name']
+                options = standard_config.get('model_settings', {}).get(selected, {})
+                standard_config = dict(standard_config)
+                if selected != standard_config.get('model'):
+                    standard_config['parameters'] = options.get('request_parameters', {})
+                    standard_config['capabilities'] = options.get('capabilities', {})
+                standard_config['model'] = model_name = selected
             selected_model = standard_config.get('model', '')
             if model_name and model_name in standard_config.get('models', []) and not standard_config.get('preserve_prompt'):
                 fallback_parameters = standard_config.get('parameters', {}) if model_name == standard_config.get('model') else {}
@@ -234,6 +242,8 @@ def create_jobs(engine, directory, config_id, model_name, prompt, size, request_
             if not selected_model: raise HTTPException(422, '请在模型配置中填写生图模型；文字模型仍可正常使用。')
             if model_name and model_name != selected_model: raise HTTPException(409, '模型配置已更新，请刷新后重新选择。')
             model_name = selected_model
+            from app.image_quality_defaults import image_parameters
+            standard_config = {**standard_config, 'parameters': image_parameters(model_name, standard_config.get('parameters'))}
             operation = 'edit' if reference else 'generate'
             if not standard_config.get('verification') and standard_config.get('capabilities', {}).get(operation, {}).get('state') == 'unsupported':
                 raise HTTPException(422, '当前模型已确认不支持本次图片操作；文字调用不受影响，可更换图片模型或重新验证。')

@@ -19,6 +19,11 @@ def complete_brief(content):
     value.update(production_version=1,art_direction='自然庭院光线、品牌绿与白色字体，构图随购买问题变化。')
     value['planning_summary']=value.get('planning_summary') or '从完整商品认知到结构证据组织阅读顺序，不对照其他图需。'
     for shot in value['shots']:
+        shot['visual_concept']={'buyer_feeling':'买家感受自然庭院中清楚可用的遮蔽空间。',
+            'focal_point':'先看产品入口，再顺着地面线条进入内部空间。',
+            'environment':'采用浅灰石材庭院与低矮绿植，陈设不遮挡立柱。',
+            'reference_policy':'产品原件锁定结构，不继承摄影棚和实拍机位。',
+            'avoid':'避免顶面占满画面，选择能看清活动空间的机位。'}
         shot['design']={'style':'immersive','composition':'主体偏右，占画幅约六成，左侧自然留白。',
             'camera':'胸口高度侧前广景，保持产品真实比例。','depth':'前景花叶、中景产品、远景树篱三层空间。',
             'lighting':'左前方自然柔光，保留真实材质颜色。','typography':'商品主图无新增文案图形，其他图使用左侧文字区。',
@@ -71,7 +76,7 @@ def test_new_brief_round_trip_and_card_cannot_be_removed_on_save(project_setup,m
     calls=[]
     def planner(_engine,_storage,_directory,snapshot,instructions,brief,provider,**options):
         assert snapshot['primary']['skill_id'] in snapshot['pinned']
-        assert brief['content_planning']['history']==[]
+        assert [item['document_id'] for item in brief['content_planning']['history']] == [project['documents']['brief']['id']]
         assert options['response_check'](json.dumps({'shots':body['shots']}))
         assert options['response_check'](json.dumps(body)) is None
         calls.append(brief)
