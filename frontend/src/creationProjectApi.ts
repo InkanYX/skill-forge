@@ -41,6 +41,7 @@ export interface Project {
   style_anchor?: {job_id:string;material_id:string;approved_at:string;approved_by:string|null;usage:string;source_shot_id?:string|null;needs_refinement?:boolean;draft_document_id?:string|null;refined_document_id?:string}|null;
   layout_warnings?: string[];
   mobile_source?: {project_id:string; batch_id:string; job_ids:string[]} | null;
+  recolor_source?: {project_id:string;batch_id:string;job_ids:string[];color_name:string;change_parts:string;preserve_parts:string} | null;
   desktop_source?: {project_id:string; batch_id:string; job_ids:string[]} | null;
   case_reference?: {id:string;title:string;guidance:string;style:string} | null;
   team_source?: {id:string;version:number;author_id:string;title:string}|null;
@@ -61,7 +62,7 @@ export async function projectRequest<T>(path = '', method = 'GET', body?: unknow
     headers: body && !(body instanceof FormData) ? { 'Content-Type': 'application/json' } : undefined,
     body: body ? body instanceof FormData ? body : JSON.stringify(body) : undefined });
   const value = await response.json();
-  if (!response.ok) throw new Error(typeof value.detail === 'string' ? value.detail : Array.isArray(value.detail) ? value.detail.map((item: {msg: string}) => item.msg).join('；') : '请求失败，请刷新任务后重试。');
+  if (!response.ok) throw Object.assign(new Error(typeof value.detail === 'string' ? value.detail : Array.isArray(value.detail) ? value.detail.map((item: {msg: string}) => item.msg).join('；') : '请求失败，请刷新任务后重试。'), {status:response.status});
   return value;
 }
 export const materialUrl = (projectId: string, id: string) => `/api/creation-projects/${projectId}/materials/${id}`;

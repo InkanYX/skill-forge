@@ -11,6 +11,8 @@ from app.database import (CreationProject,CreationDocument,CreationMaterial,Imag
 from app.creation_materials import material_path
 from app.image_jobs import artifact,now
 from app.team_sharing import backfill
+from app.team_sharing import publish_completed_job
+from test_image_final_versions import revision
 from test_auth import accounts,member
 from test_image_jobs import png
 
@@ -97,6 +99,35 @@ def test_copy_is_independent_owned_idempotent_and_credential_free(accounts):
     assert bob.post('/api/team-shares/'+sid+'/copy',json={**body,'request_id':str(uuid4())}).status_code==404
     assert bob.get('/api/creation-projects/'+copied['id']+'/materials/'+details['materials'][0]['id']).content==png()
     assert bob.get('/api/image-jobs/'+details['images'][0]['id']+'/image').content==png()
+
+
+def test_shared_batches_show_final_edit_and_update_after_edit_completion(accounts):
+    alice,user=member(accounts,'alice');bob,_=member(accounts,'bob')
+    project,_,original,sid=completed(accounts,user['id'])
+    store=accounts[1].state.image_configs
+    with Session(store.engine) as session,session.begin():
+        final=revision(session,session.get(ImageJob,original),10)
+        final_id=final.id
+        path=artifact(accounts[3],final.id,'result.png')
+        path.parent.mkdir(parents=True,exist_ok=True)
+        path.write_bytes(png()+b'final-team-artwork')
+    publish_completed_job(store,final_id)
+    response=bob.get('/api/team-shares/'+sid)
+    assert response.status_code==200,response.text
+    shared=response.json()
+    assert shared['image_count']==1
+    assert shared['snapshot']['batches'][0]['job_ids']==[final_id]
+    assert shared['snapshot']['final_job_ids']==[final_id]
+    assert {i['id'] for i in shared['snapshot']['images']}=={original,final_id}
+    assert bob.get('/api/team-shares/'+sid+'/files/images/'+final_id+'/original.png?original=true').content==png()+b'final-team-artwork'
+    with Session(store.engine) as session,session.begin():
+        failed=revision(session,session.get(ImageJob,final_id),11,status='failed')
+        failed_id=failed.id
+    publish_completed_job(store,failed_id)
+    assert bob.get('/api/team-shares/'+sid).json()['snapshot']['final_job_ids']==[final_id]
+    with Session(store.engine) as session,session.begin():
+        session.get(ImageJob,final_id).deleted_at=now()
+    assert bob.get('/api/team-shares/'+sid).json()['snapshot']['final_job_ids']==[original]
 
 
 def test_versions_freeze_until_published_and_exports_use_only_shared_files(accounts):
@@ -187,6 +218,8 @@ def test_copy_before_configuring_models_can_later_plan_with_own_connection(accou
     saved=bob.put('/api/image-configs',json={'base_url':'https://own-provider.example/v1','api_key':'synthetic-private-key',
         'model_name':'my-planner','planning_model_name':'my-planner','model_names':['my-planner']})
     assert saved.status_code==200,saved.text
+    # Saving a new model configuration synchronizes project settings/revision.
+    copied=bob.get('/api/creation-projects/'+copied['id']).json()
     run=str(uuid4())
     queued=bob.post('/api/creation-projects/'+copied['id']+'/stages/brief',json={'revision':copied['revision'],'request_id':run})
     assert queued.status_code==202,queued.text

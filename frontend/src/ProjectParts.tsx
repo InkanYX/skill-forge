@@ -42,7 +42,7 @@ export function ProjectMaterials({project,locked,onUpload,onRemove,styleOnly=fal
     <div className="material-upload-block"><span className="material-upload-title">上传资料</span><div className="material-uploader"><select aria-label="资料类型" title="资料类型" value={kind} disabled={busy} onChange={e=>setKind(e.target.value)}>{(styleOnly?['风格参考','排版参考']:['说明书','规格书','产品实拍','产品图','结构细节','其他']).map(value=><option key={value}>{value}</option>)}</select></div><FileDropZone disabled={busy} accept={styleOnly?'.png,.jpg,.jpeg,.webp':'.pdf,.png,.jpg,.jpeg,.webp'} hint={styleOnly?'支持多张 PNG、JPG、WebP，每张不超过 20 MB':'支持多个 PDF、PNG、JPG、WebP，每个不超过 20 MB'} onFiles={files=>void choose(files)}/></div>
     {uploading>0&&<div className="upload-progress" role="status" aria-live="polite"><span className="upload-spinner" aria-hidden="true"/><span>已上传 {progress.done} / {progress.total} · {progress.name}</span><progress value={progress.done} max={progress.total} aria-label="资料上传进度"/></div>}
     {uploadError&&<p className="feedback feedback-warning" role="alert">{uploadError}</p>}
-    <small>单份最多 20 MB，每个产品或方案最多 30 份、合计 100 MB。PDF 最多 100 页。</small>
+    <small>单份最多 20 MB，每个产品或方案最多 100 份、合计 300 MB。PDF 最多 100 页。</small>
   </section>;
 }
 export function ProjectHistory({project,stages}:{project:Project;stages:('analysis'|'brief'|'prompts')[]}){

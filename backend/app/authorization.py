@@ -94,4 +94,4 @@ def prepare_default_team_share(session, flush_context):
     identifiers = session.info.pop('team_changed_projects', set())
     if not identifiers: return
     from app.team_sharing import ensure_default_shares
-    ensure_default_shares(session, identifiers)
+    ensure_default_shares(session, identifiers, refresh_completed=True)

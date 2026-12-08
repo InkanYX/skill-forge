@@ -4,6 +4,19 @@ $Settings = Import-PowerShellDataFile (Join-Path $PSScriptRoot 'settings.psd1')
 $RuntimeRoot = Join-Path $ProjectRoot '.lan-runtime'
 $BackendRoot = Join-Path $ProjectRoot 'backend'
 $PythonExe = Join-Path $BackendRoot '.venv\Scripts\python.exe'
+# An isolated reviewed release keeps unfinished workspace features off the LAN.
+# Python dependencies stay in the workspace virtual environment.
+$backendReleasePointer = Join-Path $RuntimeRoot 'backend-release-root.txt'
+if (Test-Path -LiteralPath $backendReleasePointer) {
+    $backendReleaseRoot = (Get-Content -LiteralPath $backendReleasePointer -Raw).Trim()
+    $allowedReleaseRoot = [IO.Path]::GetFullPath((Join-Path $RuntimeRoot 'releases')) + [IO.Path]::DirectorySeparatorChar
+    $backendReleaseRoot = [IO.Path]::GetFullPath($backendReleaseRoot)
+    if (-not $backendReleaseRoot.StartsWith($allowedReleaseRoot, [StringComparison]::OrdinalIgnoreCase) -or
+        -not (Test-Path -LiteralPath (Join-Path $backendReleaseRoot 'app\main.py'))) {
+        throw 'Invalid backend release pointer.'
+    }
+    $BackendRoot = $backendReleaseRoot
+}
 $CaddyExe = Join-Path $RuntimeRoot 'bin\caddy.exe'
 $CaddyConfig = Join-Path $PSScriptRoot 'Caddyfile'
 $PublicUrl = 'http://{0}:{1}' -f $Settings.LanAddress, $Settings.WebPort
@@ -30,6 +43,7 @@ $env:SKILL_FORGE_ALLOWED_HOSTS = '127.0.0.1,localhost,{0}' -f $Settings.LanAddre
 $env:SKILL_FORGE_ALLOWED_ORIGINS = $PublicUrl
 $env:PYTHONUTF8 = '1'
 $env:PYTHONUNBUFFERED = '1'
+$env:SKILL_FORGE_REDDIT_CHANNEL = 'chrome'
 $env:XDG_CONFIG_HOME = Join-Path $RuntimeRoot 'config'
 $env:XDG_DATA_HOME = Join-Path $RuntimeRoot 'data'
 New-Item -ItemType Directory -Path (Join-Path $RuntimeRoot 'logs'), (Join-Path $RuntimeRoot 'pids') -Force | Out-Null

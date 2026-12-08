@@ -20,6 +20,7 @@ from app.database import (TeamProjectShare, CreationProject, CreationDocument, C
 from app.creation_materials import material_path
 from app.image_jobs import artifact, now
 from app.image_batches import visible_batches
+from app.image_final_versions import latest_successful_image, project_images_with_edits, source_project_id, final_project_set
 from app.admin_policy import visible_content
 
 STORAGE = WeakKeyDictionary()
@@ -55,9 +56,9 @@ def ready(session, project, data):
 
 
 def completion_signature(session, project):
-    jobs=list(session.execute(select(ImageJob.id,ImageJob.status,ImageJob.updated_at,ImageJob.deleted_at)
-        .where(ImageJob.task_id==project.id).order_by(ImageJob.id)))
-    return hashlib.sha256(json.dumps([list(j) for j in jobs]).encode()).hexdigest()
+    jobs=project_images_with_edits(session,project)
+    return hashlib.sha256(json.dumps(['final-set-v2', sorted(
+        [j.id,j.status,j.updated_at,j.deleted_at] for j in jobs)]).encode()).hexdigest()
 
 
 def publish(session, storage, share, project):
@@ -66,7 +67,14 @@ def publish(session, storage, share, project):
     data=json.loads(project.content)
     docs=list(session.scalars(select(CreationDocument).where(CreationDocument.project_id==project.id).order_by(CreationDocument.created_at)))
     materials=list(session.scalars(select(CreationMaterial).where(CreationMaterial.project_id==project.id)))
-    jobs=list(session.scalars(select(ImageJob).where(ImageJob.task_id==project.id,ImageJob.deleted_at.is_(None)).order_by(ImageJob.created_at,ImageJob.task_index)))
+    jobs=[j for j in project_images_with_edits(session,project) if not j.deleted_at]
+    batches=visible_batches(data.get('batches',[]))
+    by_id={j.id:j for j in jobs}
+    final_ids=final_project_set(session,project,data)
+    for batch in batches:
+        batch['original_job_ids']=list(batch['job_ids'])
+        batch['job_ids']=[latest_successful_image(session,by_id[i]).id for i in batch['job_ids'] if i in by_id]
+    final_ids=list(dict.fromkeys(final_ids))
     bundle=str(uuid4()); destination=root(storage,share.id)/bundle
     destination.mkdir(parents=True,exist_ok=False)
     files={}; total=0
@@ -112,7 +120,7 @@ def publish(session, storage, share, project):
             'active':data.get('active',{}),'analysis_confirmed':bool(data.get('analysis_confirmed')),
             'history':[{k:getattr(d,k) for k in ('id','stage','version','confirmed_at','created_at')}|{'content':json.loads(d.content)} for d in docs],
             'materials':[{k:getattr(m,k) for k in ('id','name','kind','media_type','digest','size','pages','created_at')} for m in materials],
-            'images':images,'batches':visible_batches(data.get('batches',[])),'messages':data.get('messages',[]),
+            'images':images,'batches':batches,'final_job_ids':final_ids,'messages':data.get('messages',[]),
             'feedback':feedback,'experiences':experiences,'visual_style_snapshot':data.get('visual_style_snapshot'),'files':files})
         snapshot['completion_signature']=completion_signature(session,project)
         share.content=json.dumps(snapshot,ensure_ascii=False);share.version+=1
@@ -123,7 +131,13 @@ def publish(session, storage, share, project):
 
 def ensure_default_shares(session, identifiers, refresh_completed=False):
     storage=STORAGE.get(session.get_bind())
-    for identifier in identifiers:
+    expanded=set(identifiers)
+    for identifier in list(expanded):
+        if not session.get(CreationProject,identifier):
+            for job in session.scalars(select(ImageJob).where(ImageJob.task_id==identifier)):
+                project_id=source_project_id(session,job)
+                if project_id: expanded.add(project_id)
+    for identifier in expanded:
         project=session.get(CreationProject,identifier)
         if not project or project.deleted_at or not project.owner_id or not session.get(UserAccount,project.owner_id): continue
         share=session.scalar(select(TeamProjectShare).where(TeamProjectShare.project_id==project.id).with_for_update())
@@ -147,7 +161,7 @@ def share_view(session,row,owner,detail=False):
         'author':{'id':row.owner_id,'name':author.display_name if author else '原作者'},'can_manage':row.owner_id==owner,
         'visibility':row.visibility,'version':row.version,'source_revision':row.source_revision,
         'created_at':row.created_at,'updated_at':row.updated_at,
-        'image_count':sum(i['status']=='succeeded' for i in data.get('images',[])),
+        'image_count':sum(i['status']=='succeeded' and ('final_job_ids' not in data or i['id'] in data['final_job_ids']) for i in data.get('images',[])),
         'material_count':len(data.get('materials',[])),**({'snapshot':data} if detail else {})}
 
 

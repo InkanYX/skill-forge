@@ -11,6 +11,7 @@ export default function ExportDownload({ jobIds, setId, count }: { jobIds?: stri
     if (busy || count < 1 || count > 50) return;
     const selectedCount = count;
     setBusy(true); setError(''); setDownload(undefined);
+    // The server resolves every selected slot to its latest successful edit.
     const body = new FormData(); body.set('include_records', String(records));
     if (setId) body.set('set_id', setId); else body.set('job_ids', JSON.stringify(jobIds || []));
     const abort = new AbortController(); controller.current = abort;

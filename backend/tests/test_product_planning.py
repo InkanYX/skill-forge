@@ -3,7 +3,7 @@ from uuid import uuid4
 
 from sqlalchemy.orm import Session
 
-from app.database import CreationProject
+from app.database import CreationProject, CreationMaterial
 from app.creation_materials import material_path
 from test_creation_projects import project_setup, upload, edit, confirm
 from test_standard_images import standard
@@ -25,6 +25,54 @@ def product(setup):
 def plan(client, source, **extra):
     return client.post('/api/creation-projects', json={'title':'美国站商品图','kind':'plan','planning_model':'planner',
         'source_product_id':source['id'],'market':'Amazon US','language':'英语',**extra})
+
+
+def test_plan_material_snapshot_allows_300mb_and_rejects_over_limit(project_setup):
+    client,store,engine,directory,_=project_setup
+    source=product(project_setup)
+    with Session(engine) as session,session.begin():
+        material=session.query(CreationMaterial).filter_by(project_id=source['id']).one()
+        material.size=300*1024*1024
+    response=plan(client,source)
+    assert response.status_code==201,response.text
+    assert sum(item['size'] for item in response.json()['materials'])==300*1024*1024
+    with Session(engine) as session,session.begin():
+        material=session.query(CreationMaterial).filter_by(project_id=source['id']).one()
+        material.size+=1
+    response=plan(client,source)
+    assert response.status_code==422,response.text
+    assert '300 MB' in response.json()['detail']
+
+
+def test_upload_accepts_more_than_30_materials_and_stops_at_100(project_setup):
+    client,store,engine,directory,_=project_setup
+    source=product(project_setup)
+    from app.database import CreationMaterial
+    from app.creation_materials import material_path
+    with Session(engine) as session,session.begin():
+        original=session.query(CreationMaterial).filter_by(project_id=source['id']).one()
+        raw=material_path(directory,source['id'],original.id).read_bytes()
+        for index in range(98):
+            identifier=str(uuid4())
+            target=material_path(directory,source['id'],identifier)
+            target.parent.mkdir(parents=True,exist_ok=True)
+            target.write_bytes(raw)
+            session.add(CreationMaterial(id=identifier,project_id=source['id'],name=f'reference-{index}.png',
+                kind=original.kind,media_type=original.media_type,digest=original.digest,size=len(raw),
+                pages=original.pages,created_at=original.created_at))
+    source=upload(client,source)
+    assert len(source['materials'])==100
+    response=plan(client,source)
+    assert response.status_code==409  # New upload requires confirming analysis again.
+    source=confirm(client,edit(client,source,'analysis',{'facts':'核对产品','selling_points':'已确认卖点','questions':''}),'analysis')
+    response=plan(client,source)
+    assert response.status_code==201,response.text
+    assert len(response.json()['materials'])==100
+    response=client.post('/api/creation-projects/'+source['id']+'/materials',data={
+        'revision':str(source['revision']),'material_id':str(uuid4()),'kind':'产品实拍'},
+        files={'file':('extra.png',raw,'image/png')})
+    assert response.status_code==422,response.text
+    assert '100 份' in response.json()['detail']
 
 
 def test_product_and_plan_have_distinct_server_enforced_responsibilities(project_setup):

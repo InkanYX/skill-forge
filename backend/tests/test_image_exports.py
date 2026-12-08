@@ -14,6 +14,7 @@ from app.database import ImageJob
 from app.image_jobs import artifact, process_one
 from app.main import create_app
 from app.image_exports import safe_name
+from test_image_final_versions import revision
 from test_image_jobs import setup, enqueue, png, KEY
 
 
@@ -30,6 +31,26 @@ def completed(setup):
     job = enqueue(setup)
     assert process_one(setup[0], setup[1], lambda *args: png())
     return job
+
+
+def test_export_original_and_historical_edits_resolve_to_one_latest_success(setup):
+    engine, directory, _ = setup
+    original=completed(setup)
+    with Session(engine) as session, session.begin():
+        first=revision(session,session.get(ImageJob,original.id),10)
+        final=revision(session,first,11)
+        revision(session,final,12,status='failed')
+        revision(session,final,13,deleted_at='2026-12-13')
+        first_id, final_id=first.id, final.id
+        artifact(directory,final.id,'result.png').parent.mkdir(parents=True,exist_ok=True)
+        artifact(directory,final.id,'result.png').write_bytes(png())
+    with TestClient(create_app(directory,db_url=str(engine.url))) as client:
+        response=export(client,[original.id,first_id,final_id])
+        assert response.status_code==200,response.text
+        assert response.headers['x-export-count']=='1'
+        with ZipFile(io.BytesIO(response.content)) as archive:
+            records=json.loads(archive.read('manifest.json'))
+            assert [item['job_id'] for item in records['items']]==[final_id]
 
 
 def test_export_preserves_images_and_contains_safe_records_without_credentials(setup):
@@ -99,8 +120,8 @@ def test_set_export_includes_only_completed_images_and_versions(setup):
         assert response.status_code == 200
         with ZipFile(io.BytesIO(response.content)) as archive:
             items = json.loads(archive.read('manifest.json'))['items']
-            assert [item['job_id'] for item in items] == [jobs[0].id, jobs[1].id]
-            assert items[1]['parent_job_id'] == jobs[0].id
+            assert [item['job_id'] for item in items] == [jobs[1].id]
+            assert items[0]['parent_job_id'] == jobs[0].id
         assert export(client, set_id=str(uuid4())).status_code == 422
 
 

@@ -4,6 +4,7 @@ import AdminCenter from './AdminCenter';
 import ModelSettingsPage from './ModelSettingsPage';
 import { useEffect, useRef, useState } from 'react';
 import ImageCreation from './ImageCreation';
+import ProductRecolor from './ProductRecolor';
 import { ProductAnalysisPage, PlanningPage } from './WorkflowPages';
 import ArtworkLibrary from './ArtworkLibrary';
 import ImageRevision from './ImageRevision';
@@ -13,40 +14,46 @@ import WorkflowCases from './WorkflowCases';
 import ExperienceLibrary from './ExperienceLibrary';
 import TeamSharing from './TeamSharing';
 import MarketInsights from './MarketInsights';
+import CategoryResearch from './CategoryResearch';
 import KeywordRankings from './KeywordRankings';
 import MaterialRegistry from './MaterialRegistry';
 import SalesAnalysis from './SalesAnalysis';
 import { CreationSkillProvider } from './CreationSkillContext';
 import { rememberCreation } from './resumeCreation';
 import { useStudioMotion } from './useStudioMotion';
-import { saveWorkspaceScroll, useWorkspaceScroll } from './useWorkspaceView';
+import { saveWorkspaceScroll, useWorkspaceScroll, useWorkspaceView } from './useWorkspaceView';
+import './workspace-navigation.css';
 
 const pages = [
-  { id: 'workspace', href: '#/', title: '我的工作台' },
+  { id: 'workspace', href: '#/', title: '工作台首页' },
   { id: 'market', href: '#/market', title: '市场洞察' },
+  { id: 'category-research', href: '#/category-research', title: '品类需求调研' },
   { id: 'keywords', href: '#/keywords', title: '关键词排名' },
   { id: 'materials', href: '#/materials', title: '料号管理' },
-  { id: 'sales-analysis', href: '#/sales-analysis', title: '数据分析' },
+  { id: 'sales-analysis', href: '#/sales-analysis', title: '销售与广告分析' },
   { id: 'products', href: '#/products', title: '产品资料' },
-  { id: 'planning', href: '#/planning', title: '全部图片策划' },
+  { id: 'planning', href: '#/planning', title: '图片策划' },
   { id: 'studio', href: '#/studio', title: '图片创作' },
-  { id: 'library', href: '#/library', title: '生成记录' },
-  { id: 'showcases', href: '#/showcases', title: '完整案例' },
-  { id: 'learning', href: '#/learning', title: '作图经验' },
-  { id: 'team', href: '#/team', title: '团队共享' },
-  { id: 'skills', href: '#/skills', title: '技能库' },
+  { id: 'recolor', href: '#/recolor', title: '一键换色' },
+  { id: 'library', href: '#/library', title: '图片与生成记录' },
+  { id: 'showcases', href: '#/showcases', title: '项目案例' },
+  { id: 'learning', href: '#/learning', title: '创作经验' },
+  { id: 'team', href: '#/team', title: '团队作品' },
+  { id: 'skills', href: '#/skills', title: '创作技能库' },
   { id: 'members', href: '#/members', title: '成员管理' },
   { id: 'admin', href: '#/admin', title: '管理中心' },
   { id: 'settings', href: '#/settings', title: '个人模型配置' },
 ] as const;
 const navigationGroups = [
-  { title: '创作空间', ids: ['workspace', 'products', 'planning', 'studio', 'library'] },
-  { title: '市场研究', ids: ['market', 'keywords'] },
-  { title: '销售资料', ids: ['materials','sales-analysis'] },
-  { title: '团队与积累', ids: ['showcases', 'learning', 'team', 'skills'] },
-  { title: '设置', ids: ['settings', 'members', 'admin'] },
+  { id: 'creation', title: '内容创作', ids: ['products', 'planning', 'studio', 'recolor', 'library'] },
+  { id: 'research', title: '市场调研', ids: ['market', 'category-research', 'keywords'] },
+  { id: 'sales', title: '商品与销售', ids: ['materials','sales-analysis'] },
+  { id: 'team', title: '团队资产', ids: ['team', 'showcases', 'learning', 'skills'] },
+  { id: 'settings', title: '系统设置', ids: ['settings', 'members', 'admin'] },
 ];
 const navigationIcons: Record<string, string> = {
+  recolor: 'M12 3a9 9 0 1 0 0 18h2a2 2 0 0 0 1-4c-2-1-1-3 1-3h2a3 3 0 0 0 3-3 9 9 0 0 0-9-8ZM7 10h.01M10 7h.01M15 7h.01',
+  'category-research': 'M4 4h16v12H9l-5 5V4ZM8 8h8M8 12h5',
   'sales-analysis': 'M3 3v18h18M7 16l4-5 4 2 5-8M17 5h3v3',
   materials: 'M4 4h16v16H4ZM4 9h16M9 9v11M13 13h4M13 17h4',
   admin: 'M12 3 3 7v5c0 5 9 9 9 9s9-4 9-9V7l-9-4ZM8 12l3 3 5-6',
@@ -86,6 +93,8 @@ function currentRoute() {
 function currentPage() {
   const hash = currentRoute().split('?')[0];
   if (hash === '#/market') return 'market';
+  if (hash === '#/recolor') return 'recolor';
+  if (hash === '#/category-research') return 'category-research';
   if (hash === '#/keywords') return 'keywords';
   if (hash === '#/materials') return 'materials';
   if (hash === '#/sales-analysis') return 'sales-analysis';
@@ -112,6 +121,12 @@ function WorkspaceApp() {
   useWorkspaceScroll(user.id,route);
   useStudioMotion(route);
   const [menuOpen, setMenuOpen] = useState(false);
+  const [collapsedGroups,setCollapsedGroups]=useWorkspaceView<Record<string,boolean>>('navigation-groups',{});
+  const activeGroup=navigationGroups.find(group=>group.ids.includes(page==='edit'?'studio':page));
+  const activeGroupId=activeGroup?.id;
+  useEffect(()=>{
+    if(activeGroupId)setCollapsedGroups(previous=>previous[activeGroupId]?{...previous,[activeGroupId]:false}:previous);
+  },[route,activeGroupId]);
   useEffect(() => {
     if (!menuOpen) return;
     const escape = (event: KeyboardEvent) => {
@@ -139,19 +154,25 @@ function WorkspaceApp() {
       <a className="skip-link" href="#workspace" onClick={event => { event.preventDefault(); document.getElementById('workspace')?.focus(); }}>跳到主要内容</a>
       <aside className={`sidebar ${menuOpen ? 'navigation-open' : ''}`}>
         <div className="sidebar-brand-row">
-        <a className="brand" href="#/" aria-label="Skill Forge 首页">
-          <span className="brand-icon">SF</span><span>Skill Forge<small>电商图片工作台</small></span>
+        <a className="brand" href="#/" aria-label="电商运营工作台首页">
+          <span className="brand-icon">营</span><span>电商运营工作台<small>内容 · 洞察 · 经营</small></span>
         </a>
         <button id="navigation-toggle" className="navigation-toggle" type="button" aria-label={menuOpen ? '收起导航' : '展开导航'} aria-expanded={menuOpen} aria-controls="workspace-navigation" onClick={() => setMenuOpen(open => !open)}><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" aria-hidden="true"><path d={menuOpen ? 'm6 6 12 12M6 18 18 6' : 'M4 6h16M4 12h16M4 18h16'} /></svg></button>
         </div>
-        <nav id="workspace-navigation" aria-label="工作空间导航">{navigationGroups.map(group => <div className="navigation-group" key={group.title}><div className="navigation-label">{group.title}</div>{pages.filter(item => group.ids.includes(item.id) && (!['members','admin'].includes(item.id) || user.role === 'admin')).map(item => { const active = page === item.id || (page === 'edit' && item.id === 'studio'); return <a key={item.id} className={`nav-link ${active ? 'nav-active' : ''}`} aria-current={active ? 'page' : undefined} href={item.href} onClick={() => setMenuOpen(false)}><NavigationIcon name={item.id} /><span>{item.title}</span>{active && <span className="nav-active-dot" />}</a>; })}</div>)}</nav>
-        <div className="sidebar-note"><span className="note-label">MAKE SOMETHING GREAT</span><p>让每一次创作，<br />成为下一次的灵感。</p><a href="#/team">探索团队作品 <span aria-hidden="true">↗</span></a></div>
+        <nav id="workspace-navigation" aria-label="工作空间导航"><a className={`nav-link navigation-home ${page==='workspace'?'nav-active':''}`} href="#/" aria-current={page==='workspace'?'page':undefined} onClick={()=>setMenuOpen(false)}><NavigationIcon name="workspace"/><span>工作台首页</span></a>{navigationGroups.map(group => {
+          const items=group.ids.map(id=>pages.find(item=>item.id===id)!).filter(item=>!['members','admin'].includes(item.id)||user.role==='admin');
+          const collapsed=!!collapsedGroups[group.id];
+          return <div className={`navigation-group${activeGroupId===group.id?' navigation-group-active':''}`} key={group.id}><button type="button" className="navigation-group-toggle" aria-expanded={!collapsed} aria-controls={'navigation-'+group.id} onClick={()=>setCollapsedGroups(previous=>({...previous,[group.id]:!previous[group.id]}))}><span>{group.title}</span>{collapsed&&activeGroupId===group.id&&<i className="navigation-current-marker" aria-label="当前页面所在分组"/>}<small>{items.length}</small><svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" aria-hidden="true"><path d="m5 3 5 5-5 5"/></svg></button><div id={'navigation-'+group.id} className="navigation-group-items" hidden={collapsed}>{items.map(item => {const active=page===item.id||(page==='edit'&&item.id==='studio');return <a key={item.id} className={`nav-link ${active?'nav-active':''}`} aria-current={active?'page':undefined} href={item.href} onClick={()=>setMenuOpen(false)}><NavigationIcon name={item.id}/><span>{item.title}</span>{active&&<span className="nav-active-dot"/>}</a>;})}</div></div>;
+        })}</nav>
+        <div className="sidebar-note"><span className="note-label">一起做好每一次经营</span><p>从产品到内容，<br />从洞察到增长。</p><a href="#/team">浏览团队作品 <span aria-hidden="true">↗</span></a></div>
       </aside>
 
       <div className="main-shell">
-        <header className="topbar"><div className="breadcrumb"><span>工作空间</span><span aria-hidden="true">/</span><strong>{page === 'edit' ? '图片创作 · 继续修改' : pages.find((item) => item.id === page)?.title}</strong></div><div className="account-controls"><span className="account-avatar" aria-hidden="true">{(user.display_name || user.username).slice(0, 1)}</span><span className="account-name">{user.display_name}<small>{user.role==='admin'?'管理员':'成员'}</small></span><button type="button" onClick={changePassword}>修改密码</button><button type="button" onClick={logout}>退出</button></div></header>
+        <header className="topbar"><div className="breadcrumb"><span>{activeGroup?.title||'电商运营工作台'}</span><span aria-hidden="true">/</span><strong>{page === 'edit' ? '图片创作 · 继续修改' : pages.find((item) => item.id === page)?.title}</strong></div><div className="account-controls"><span className="account-avatar" aria-hidden="true">{(user.display_name || user.username).slice(0, 1)}</span><span className="account-name">{user.display_name}<small>{user.role==='admin'?'管理员':'成员'}</small></span><button type="button" onClick={changePassword}>修改密码</button><button type="button" onClick={logout}>退出</button></div></header>
         <main id="workspace" tabIndex={-1}>
           {page === 'market' && <MarketInsights />}
+          {page === 'recolor' && <ProductRecolor />}
+          {page === 'category-research' && <CategoryResearch />}
           {page === 'keywords' && <KeywordRankings route={route} />}
           {page === 'materials' && <MaterialRegistry />}
           {page === 'sales-analysis' && <SalesAnalysis />}
@@ -168,7 +189,7 @@ function WorkspaceApp() {
           {page === 'edit' && <ImageRevision key={route}/>}
           {page === 'skills' && <SkillLibrary />}
           {page === 'workspace' && <Workspace />}
-          <footer className="page-footer">Skill Forge · 图片制作与经验复用<span>制作规范 / 图片创作 / 团队经验</span></footer>
+          <footer className="page-footer">电商运营工作台<span>内容创作 / 市场调研 / 销售分析 / 团队协作</span></footer>
         </main>
       </div>
     </div>

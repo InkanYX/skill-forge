@@ -187,16 +187,17 @@ def build_admin_router(engine, directory):
     def integrations():
         from app.sellersprite import shared_key
         from app.market_insights import xiyou_key
+        from app.category_sources import source_key
         with Session(engine) as session:
             items = []
-            for name, loader in (('sellersprite', shared_key), ('xiyou', xiyou_key)):
+            for name, loader in (('sellersprite', shared_key), ('xiyou', xiyou_key), ('youtube', lambda: source_key('youtube')), ('brave', lambda: source_key('brave'))):
                 row = session.get(AdminIntegration, name)
                 items.append({'id': name, 'configured': bool(loader()), 'enabled': row.enabled if row else True,
                     'revision': row.revision if row else 0, 'source': 'managed' if row else 'environment'})
             return {'items': items}
 
     @router.put('/integrations/{provider}')
-    def integration(provider: Literal['sellersprite', 'xiyou'], body: IntegrationInput, actor=Depends(admin)):
+    def integration(provider: Literal['sellersprite', 'xiyou', 'youtube', 'brave'], body: IntegrationInput, actor=Depends(admin)):
         with Session(engine) as session, session.begin():
             policy_lock(session)
             row = session.get(AdminIntegration, provider, with_for_update=True)
@@ -209,7 +210,8 @@ def build_admin_router(engine, directory):
                 # Import existing shared environment credential only when explicitly taking over management.
                 from app.sellersprite import shared_key
                 from app.market_insights import xiyou_key
-                key = (shared_key if provider == 'sellersprite' else xiyou_key)()
+                from app.category_sources import source_key
+                key = (shared_key if provider == 'sellersprite' else xiyou_key)() if provider in ('sellersprite', 'xiyou') else source_key(provider)
                 if not key: raise HTTPException(422, '启用前请填写团队密钥。')
             store = FileConfigStore(directory / 'admin-integrations')
             if not store.key_path.is_file() and session.scalar(select(AdminIntegration.id).where(AdminIntegration.encrypted_key != '').limit(1)):

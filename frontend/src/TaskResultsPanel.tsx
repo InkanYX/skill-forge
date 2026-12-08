@@ -2,6 +2,7 @@ import { createRequestId } from './requestId';
 import { apiFetch } from './apiFetch';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import ExportDownload from './ExportDownload';
+import './image-export.css';
 import { formatImageSize } from './ImageSizePicker';
 import ImageRecordDialog from './ImageRecordDialog';
 import ImageRetry from './ImageRetry';
@@ -15,6 +16,7 @@ import { formatTaskTime, readTaskResponse, taskCounts, taskLabels, taskPending, 
 export default function TaskResultsPanel({ taskId, active = true, focusJobId, batches, onChanged }: { taskId: string; active?: boolean; focusJobId?: string; batches?: ImageBatch[]; onChanged?: () => void }) {
   const [rawTask, setTask] = useState<ImageTaskDetail>();
   const [batchId, setBatchId] = useState('latest');
+  const [exportSelection, setExportSelection] = useState<{scope:string;excluded:string[]}>({scope:'',excluded:[]});
   const [pendingDelete, setPendingDelete] = useState('');
   const [deletedId, setDeletedId] = useState('');
   const [removing, setRemoving] = useState(false);
@@ -40,7 +42,14 @@ export default function TaskResultsPanel({ taskId, active = true, focusJobId, ba
   const [error, setError] = useState(''); const [loading, setLoading] = useState(true);
   const slotItems=task?.items.filter(item=>!task.items.some(parent=>parent.id===item.parent_job_id))||[];
   const visibleItems=slotItems.map(item=>revisionItems[item.id]||item);
-  const exportIds=visibleItems.filter(item=>item.status==='succeeded').map(item=>item.id);
+  const exportIds=slotItems.filter(item=>item.status==='succeeded'||revisionItems[item.id]?.status==='succeeded').map(item=>item.id);
+  const exportScope=taskId+':'+(currentBatch?.id||'all');
+  const excludedExportIds=exportSelection.scope===exportScope?exportSelection.excluded:[];
+  const pickedExportIds=exportIds.filter(id=>!excludedExportIds.includes(id));
+  function chooseExport(id:string,checked:boolean){
+    setExportSelection(previous=>{const excluded=previous.scope===exportScope?previous.excluded:[];
+      return {scope:exportScope,excluded:checked?excluded.filter(value=>value!==id):[...new Set([...excluded,id])]};});
+  }
   const visibleCounts=visibleItems.reduce<Record<string,number>>((counts,item)=>({...counts,[item.status]:(counts[item.status]||0)+1}),{total:visibleItems.length});
   const [pageVisible, setPageVisible] = useState(() => !document.hidden);
   const [selected, setSelected] = useState<ImageRecord>();
@@ -160,6 +169,7 @@ export default function TaskResultsPanel({ taskId, active = true, focusJobId, ba
       {task.agent_run_id && <div className="feedback feedback-warning"><strong>创作任务 · 共 {task.turn_count} 轮 · {taskLabels[task.status] || task.status}</strong>{task.agent_summary && <p>{task.agent_summary}</p>}{task.can_manage !== false && <a href={`#/studio?run=${task.agent_run_id}`}>打开制作对话与执行记录</a>}</div>}
       <details className="task-input-details"><summary>查看本次制作要求</summary>{task.items.map((item, index) => <div key={item.id}><strong>{index + 1}. {item.shot_name || '候选图片'} · {item.execution_profile?.backend ? formatImageSize(item.size) : item.size === "default" ? "自动（未指定尺寸）" : `${item.size.replace("x", " × ")} 像素`}</strong><p className="case-prompt">{item.prompt}</p>{item.reference_url && <a href={item.reference_url} target="_blank" rel="noreferrer">查看参考图</a>}</div>)}</details>
       <div className="task-image-grid">{slotItems.map((root, index) => {const item=revisionItems[root.id]||root;return <article className={`task-image-card task-image-${item.status}${editingId===root.id?' task-image-editing':''}`} key={root.id}>
+        {exportIds.includes(root.id)&&<label className={`image-export-pick${!excludedExportIds.includes(root.id)?' is-picked':''}`}><input type="checkbox" aria-label={`导出第 ${index+1} 张图片`} checked={!excludedExportIds.includes(root.id)} onChange={event=>chooseExport(root.id,event.target.checked)}/><span className="image-export-tick" aria-hidden="true"><svg viewBox="0 0 16 16" fill="none"><path d="m4 8 2.5 2.5L12 5" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round"/></svg></span><span>{!excludedExportIds.includes(root.id)?'已加入导出':'选择此图片'}</span><small>图片 {String(index+1).padStart(2,'0')}</small></label>}
         {item.image_url ? <button type="button" className="task-image-preview" onClick={() => setSelected(item)} aria-label={`查看第 ${index + 1} 张图片`}><img src={item.preview_url || item.image_url} alt={item.shot_name || `第 ${index + 1} 张生成图片`} loading="lazy" /></button> : <div className="task-image-placeholder"><strong>{taskLabels[item.status] || item.status}</strong>{['failed', 'unknown'].includes(item.status) && <button type="button" className="log-locate-button" title="定位错误日志" aria-label={`查看第 ${index + 1} 张图片的错误日志`} onClick={() => locateLog(item.id)}><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" aria-hidden="true"><path d="M14 3H5v18h14V8zM14 3v5h5M8 12h8M8 16h5"/><circle cx="18" cy="17" r="3"/><path d="m20 19 3 3"/></svg><span>查看日志</span></button>}</div>}
         <div className="task-image-caption">{item.execution_result?.native_pixels && <small>原生尺寸 {item.execution_result.native_pixels.join(" × ")} · 图片反馈：{({pending:"待评价",passed:"满意",rework:"需要修改"} as Record<string,string>)[item.execution_result.review?.status || "pending"]}</small>}<strong>{index + 1}. {item.shot_name || '候选图片'}</strong><SkillExecutionInfo item={item} />
           {item.execution_result?.agent_review && <details><summary>{({passed:'自动质检通过',rework:'质检需要修改',uncertain:'待人工审核'})[item.execution_result.agent_review.status]}</summary><p>{item.execution_result.agent_review.summary}</p><ul>{item.execution_result.agent_review.checks.map(check => <li key={check.item}>{check.detail}</li>)}</ul></details>}
@@ -171,7 +181,7 @@ export default function TaskResultsPanel({ taskId, active = true, focusJobId, ba
         {item.can_edit !== false && task.can_manage !== false && !['queued','running','paused','unknown'].includes(item.status) && <div className="image-delete-actions">{pendingDelete===item.id?<><span>删除此图片？可撤销，原文件保留。</span><button type="button" className="button-secondary" disabled={removing} onClick={()=>void removeImage(item)}>确认删除</button><button type="button" className="button-secondary" disabled={removing} onClick={()=>setPendingDelete('')}>取消</button></>:<button type="button" className="image-delete-button" disabled={removing} onClick={()=>setPendingDelete(item.id)}>删除图片</button>}</div>}
       </article>;})}</div>
       {!task.items.length&&<p>此版本暂无可显示图片，已删除的图片不会出现在记录中。</p>}
-      {exportIds.length > 0 && <ExportDownload jobIds={exportIds} count={exportIds.length} />}
+      {exportIds.length > 0 && <section className="image-export-panel" aria-label="选择导出图片"><header><div className="image-export-heading"><span className="image-export-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round"><path d="M12 3v12m-4-4 4 4 4-4M4 15v5h16v-5"/></svg></span><div><h3>导出作品<span className="image-export-count">已选 <b>{pickedExportIds.length}</b> / {exportIds.length} 张</span></h3><p>保留每张图片最终成功的修改版本</p></div></div><div className="image-export-selection"><button type="button" onClick={()=>setExportSelection({scope:exportScope,excluded:[]})}>全选图片</button><span aria-hidden="true"/><button type="button" onClick={()=>setExportSelection({scope:exportScope,excluded:exportIds})}>清空选择</button></div></header><ExportDownload key={exportScope+':'+pickedExportIds.join(',')} jobIds={pickedExportIds} count={pickedExportIds.length} />{!pickedExportIds.length&&<small className="image-export-empty">在图片上勾选至少一张，即可打包下载。</small>}</section>}
       <section className="task-logs" aria-label="任务运行日志"><h3>运行日志</h3>{!!currentBatch?.history.length && <p>含 {currentBatch.history.length} 条历史尝试；图片数量及导出仅统计当前结果。</p>}<div className="task-log-list">{[...visibleItems, ...(currentBatch?.history || [])].map((item, index) => {
         const diagnostic = item.diagnostic;
         const failed = ['failed', 'unknown'].includes(item.status);

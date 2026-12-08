@@ -33,6 +33,8 @@ from app.visual_quality import VISUAL_PLANNING_RULES
 
 STAGES = ('analysis', 'brief', 'prompts')
 PROMPT_CALL_TIMEOUT = 600
+MAX_PROJECT_MATERIAL_BYTES = 300 * 1024 * 1024
+MAX_PROJECT_MATERIAL_COUNT = 100
 LOCK = RLock()
 
 
@@ -342,6 +344,7 @@ def project_view(session, row, detail=True):
     result['drawing_experience'] = data.get('drawing_experience', {})
     result['mobile_source'] = data.get('mobile_source')
     result['desktop_source'] = data.get('desktop_source')
+    result['recolor_source'] = data.get('recolor_source')
     result['case_reference'] = data.get('case_reference')
     result['creative_preferences'] = data.get('creative_preferences')
     if detail: result['creative_directions'] = data.get('creative_directions')
@@ -389,8 +392,8 @@ def clone_materials(session, storage, source_id, target_id, previous_mapping=Non
         if old and old.digest == item.digest and target.is_file() and hashlib.sha256(target.read_bytes()).hexdigest() == item.digest:
             reusable[item.id] = old.id
     additions = [item for item in materials if item.id not in reusable]
-    if len(existing) + len(additions) > 30 or sum(item.size for item in [*existing, *additions]) > 100 * 1024 * 1024:
-        raise HTTPException(422, '产品资料超过方案素材上限，请先精简到 30 份、合计 100 MB。')
+    if len(existing) + len(additions) > MAX_PROJECT_MATERIAL_COUNT or sum(item.size for item in [*existing, *additions]) > MAX_PROJECT_MATERIAL_BYTES:
+        raise HTTPException(422, '产品资料超过方案素材上限，请先精简到 100 份、合计 300 MB。')
     for item in materials:
         if item.id in reusable:
             mapping[item.id] = reusable[item.id]
@@ -629,7 +632,7 @@ def build_creation_router(store):
             if row.revision != revision: raise HTTPException(409, '任务已更新，请刷新。')
             check_idle(session, row.id)
             count, total = session.execute(select(func.count(), func.coalesce(func.sum(CreationMaterial.size), 0)).where(CreationMaterial.project_id == row.id)).one()
-            if count >= 30 or total + len(raw) > 100 * 1024 * 1024: raise HTTPException(422, '每个任务最多 30 份资料、合计 100 MB。')
+            if count >= MAX_PROJECT_MATERIAL_COUNT or total + len(raw) > MAX_PROJECT_MATERIAL_BYTES: raise HTTPException(422, '每个任务最多 100 份资料、合计 300 MB。')
             path = material_path(store.directory, row.id, str(material_id))
             path.parent.mkdir(parents=True, exist_ok=True); path.write_bytes(raw)
             session.add(CreationMaterial(id=str(material_id), project_id=row.id, name=(file.filename or '素材').replace('\\', '/').split('/')[-1][:200],
@@ -658,7 +661,7 @@ def build_creation_router(store):
             existing = session.get(CreationMaterial, material_id)
             if not existing:
                 count, total = session.execute(select(func.count(), func.coalesce(func.sum(CreationMaterial.size), 0)).where(CreationMaterial.project_id == row.id)).one()
-                if count >= 30 or total + len(raw) > 100 * 1024 * 1024:
+                if count >= MAX_PROJECT_MATERIAL_COUNT or total + len(raw) > MAX_PROJECT_MATERIAL_BYTES:
                     raise HTTPException(422, '资料数量或总大小超限，请先整理风格参考。')
                 target = material_path(store.directory, row.id, material_id)
                 target.parent.mkdir(parents=True, exist_ok=True); target.write_bytes(raw)

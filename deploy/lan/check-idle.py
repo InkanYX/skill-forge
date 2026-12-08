@@ -36,6 +36,10 @@ def main():
                 from app.keyword_trends import KeywordTrend
                 counts['keyword_trends'] = session.scalar(select(func.count()).select_from(KeywordTrend).where(
                     KeywordTrend.status.in_(('queued', 'running'))))
+            if inspect(engine).has_table('category_studies'):
+                from app.category_research import CategoryStudy
+                counts['category_studies'] = session.scalar(select(func.count()).select_from(CategoryStudy).where(
+                    CategoryStudy.status.in_(('queued', 'running'))))
         print(json.dumps({"active_or_queued": counts}))
         return 1 if any(counts.values()) else 0
     finally:

@@ -1,0 +1,20 @@
+.sidebar .brand{padding:0 4px;gap:9px;font-family:inherit;font-size:17px;letter-spacing:-.5px;white-space:nowrap}
+.sidebar .brand-icon{width:34px;height:38px;flex-basis:34px;font-family:inherit;font-size:18px;border-radius:10px 10px 10px 3px}
+.sidebar .brand small{font-size:9px;letter-spacing:1.5px;margin-top:5px}
+.sidebar nav{margin-top:28px}
+.sidebar .navigation-home{margin-bottom:20px}
+.sidebar .navigation-group+.navigation-group{margin-top:12px}
+.sidebar .navigation-group-toggle{display:flex;align-items:center;gap:8px;width:100%;padding:10px 13px;margin:0;border:0;border-radius:8px;background:transparent;box-shadow:none;color:#a8bdaa;font-size:11px;letter-spacing:1.2px;text-align:left;cursor:pointer}
+.sidebar .navigation-group-toggle:hover{background:#ffffff09;color:#f1f4e9;transform:none}
+.navigation-group-toggle small{margin-left:auto;color:#8fa58f;font-size:10px;letter-spacing:0;font-variant-numeric:tabular-nums}
+.navigation-group-toggle svg{transition:transform .2s ease;opacity:.7}
+.navigation-group-toggle[aria-expanded=true] svg{transform:rotate(90deg)}
+.navigation-current-marker{width:5px;height:5px;border-radius:50%;background:#d6bf8b}
+.sidebar .navigation-group-active>.navigation-group-toggle{color:#e0e7d5}
+.navigation-group-items{padding-top:2px;animation:nav-reveal .18s ease-out}
+.navigation-group-items[hidden]{display:none}
+.navigation-group-items .nav-link{margin-left:3px;margin-right:3px}
+.navigation-group-toggle:focus-visible{outline:2px solid #bfd3ab;outline-offset:1px}
+.auth-brand strong{font-size:24px;letter-spacing:.02em}
+@keyframes nav-reveal{from{opacity:0;transform:translateY(-3px)}to{opacity:1;transform:translateY(0)}}
+@media(prefers-reduced-motion:reduce){.navigation-group-items{animation:none}.navigation-group-toggle svg{transition:none}}

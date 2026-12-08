@@ -16,6 +16,7 @@ from test_creation_projects import project_setup, confirmed_project, edit, confi
 from test_standard_images import standard, KEY
 from test_image_jobs import png
 from test_product_planning import product
+from test_image_final_versions import revision
 
 
 def executor(directory,profile,key,prompt,reference):
@@ -54,6 +55,70 @@ def finished(setup, size='1464x600'):
     client,store,*_=setup
     for _ in range(2): assert process_standard_one(store,executor)
     return client.get('/api/creation-projects/'+project['id']).json()
+
+
+@pytest.mark.parametrize('size,direction', [('1464x600','mobile'),('1200x900','desktop')])
+def test_adaptation_uses_latest_successful_edit_bytes_and_keeps_original_documents(project_setup,size,direction):
+    client,store,engine,directory,_=project_setup
+    source=finished(project_setup,size)
+    batch=source['batches'][-1]
+    with Session(engine) as session, session.begin():
+        root=session.get(ImageJob,batch['job_ids'][0])
+        first=revision(session,root,10)
+        final=revision(session,first,11)
+        revision(session,final,12,status='failed')
+        final_id=final.id
+        # A historical edit can lack the frozen planning profile. Use the batch's docs.
+        final.execution_profile=json.dumps({'base_url':json.loads(root.execution_profile)['base_url']})
+        raw=png()+b'final-edited-artwork'
+        artifact(directory,final.id,'result.png').parent.mkdir(parents=True,exist_ok=True)
+        artifact(directory,final.id,'result.png').write_bytes(raw)
+    response=client.post('/api/creation-projects/'+source['id']+'/'+direction,json={
+        'revision':source['revision'],'request_id':str(uuid4()),'batch_id':batch['execution_id'],'image_model':'image-editor'})
+    assert response.status_code==202,response.text
+    target=response.json()
+    assert target[direction+'_source']['job_ids']==[final_id,batch['job_ids'][1]]
+    from app.creation_materials import material_path
+    ref=target['documents']['brief']['content']['shots'][0]['reference_ids'][0]
+    assert material_path(directory,target['id'],ref).read_bytes()==raw
+    original=client.get('/api/creation-projects/'+source['id']).json()
+    assert original['batches']==source['batches']
+
+
+@pytest.mark.parametrize('size,direction', [('1464x600','mobile'),('1200x900','desktop')])
+def test_selected_adaptation_preserves_shot_mapping_and_only_queues_chosen_image(project_setup,size,direction):
+    client,store,engine,directory,_=project_setup
+    source=finished(project_setup,size)
+    batch=source['batches'][-1]
+    selected=batch['job_ids'][1]
+    path='/api/creation-projects/'+source['id']+'/'+direction
+    body={'revision':source['revision'],'request_id':str(uuid4()),'batch_id':batch['execution_id'],
+          'image_model':'image-editor','job_ids':[selected]}
+    response=client.post(path,json=body)
+    assert response.status_code==202,response.text
+    target=response.json()
+    assert target[direction+'_source']['job_ids']==[selected]
+    assert [s['id'] for s in target['documents']['brief']['content']['shots']]==['detail']
+    assert [p['shot_id'] for p in target['documents']['prompts']['content']['prompts']]==['detail']
+    assert client.post(path,json=body).json()['id']==target['id']
+    assert client.post(path,json={**body,'job_ids':[batch['job_ids'][0]]}).status_code==409
+    assert process_creation_one(store)
+    target=client.get('/api/creation-projects/'+target['id']).json()
+    assert len(target['images'])==1
+    assert target['images'][0]['mode']=='edit'
+
+
+@pytest.mark.parametrize('selection', ['empty','duplicate','foreign'])
+def test_adaptation_rejects_invalid_selection_without_queueing(project_setup,selection):
+    client,store,engine,directory,_=project_setup
+    source=finished(project_setup)
+    batch=source['batches'][-1]
+    ids=[] if selection=='empty' else [str(uuid4())] if selection=='foreign' else [batch['job_ids'][0]]*2
+    response=client.post('/api/creation-projects/'+source['id']+'/mobile',json={
+        'revision':source['revision'],'request_id':str(uuid4()),'batch_id':batch['execution_id'],'job_ids':ids})
+    assert response.status_code==422,response.text
+    with Session(engine) as session:
+        assert len(list(session.scalars(select(CreationExecution))))==1
 
 
 def test_mobile_is_idempotent_edit_batch_with_real_references_and_separate_history(project_setup):

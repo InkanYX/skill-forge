@@ -24,6 +24,7 @@ from app.creation_projects import (load_project, check_idle, project_view, save_
 from app.creation_materials import material_path
 from app.image_jobs import artifact, now
 from app.image_batches import normalize_batches
+from app.image_final_versions import latest_successful_image
 
 MAX_CASE_BYTES = 500 * 1024 * 1024
 
@@ -33,6 +34,7 @@ class MobileInput(BaseModel):
     request_id: UUID
     batch_id: UUID
     image_model: str = Field(default='', max_length=200)
+    job_ids: list[UUID] | None = Field(default=None, min_length=1, max_length=50)
 
 
 class CaseInput(BaseModel):
@@ -99,6 +101,8 @@ def desktop_prompt(shot):
 
 def build_delivery_router(store):
     router = APIRouter(prefix='/api', tags=['project-delivery'])
+    from app.project_recolor import build_recolor_router
+    router.include_router(build_recolor_router(store))
 
     def require_db():
         if store.engine is None: raise HTTPException(503, '请先配置数据库。')
@@ -125,6 +129,8 @@ def build_delivery_router(store):
                 link = data.get(source_key) or {}
                 if link.get('project_id') != str(project_id) or link.get('batch_id') != str(value.batch_id):
                     raise HTTPException(409, '提交标识已被使用。')
+                if value.job_ids is not None and link.get('selected_job_ids') != [str(i) for i in value.job_ids]:
+                    raise HTTPException(409, '提交标识已用于其他图片选择，请重新提交。')
                 return project_view(session, target)
             source, data = load_project(session, project_id, request.state.image_owner, value.revision)
             require_edit(source); check_idle(session, source.id)
@@ -132,9 +138,14 @@ def build_delivery_router(store):
                 raise HTTPException(409, '当前已是手机版方案，请从桌面原方案发起。')
             batch = next((b for b in normalize_batches(data.get('batches',[])) if b['execution_id']==str(value.batch_id)), None)
             if not batch or not batch['job_ids']: raise HTTPException(422, f'请选择一个完整的{source_label}生成版本。')
+            selected_ids = [str(i) for i in value.job_ids] if value.job_ids is not None else batch['job_ids']
+            if len(set(selected_ids)) != len(selected_ids) or set(selected_ids) - set(batch['job_ids']):
+                raise HTTPException(422, '请选择来源版本内的图片，不能重复或跨版本选择。')
             jobs = [session.get(ImageJob, identifier) for identifier in batch['job_ids']]
             if any(not j or j.task_id != source.id or j.deleted_at or j.status != 'succeeded' for j in jobs):
                 raise HTTPException(409, f'此版本尚未全部成功或有图片被删除，请先补齐{source_label}图片。')
+            original_jobs = jobs
+            jobs = [latest_successful_image(session, job) for job in original_jobs]
             if to_desktop:
                 from app.image_purpose import project_image_type
                 if project_image_type(data) != 'a_plus':
@@ -161,7 +172,7 @@ def build_delivery_router(store):
             verified_edit = isinstance(edit_capability,dict) and edit_capability.get('state') == 'supported'
             if not verified_edit and not all(j.mode == 'edit' and j.model_name == model for j in jobs):
                 raise HTTPException(409, f'请先在模型配置中确认该模型的图片编辑能力，再制作{label}。')
-            original = json.loads(jobs[0].execution_profile)
+            original = json.loads(original_jobs[0].execution_profile)
             docs = original.get('source_documents') or data.get('active',{})
             brief = session.get(CreationDocument, docs.get('brief',''))
             prompt_doc = session.get(CreationDocument, docs.get('prompts',''))
@@ -172,6 +183,9 @@ def build_delivery_router(store):
             shot_ids = batch.get('shot_ids') or list(prompt_items)
             if len(shot_ids) != len(jobs) or len(set(shot_ids)) != len(shot_ids) or any(i not in shots or i not in prompt_items for i in shot_ids):
                 raise HTTPException(409, '来源版本图号映射不完整，无法安全批量适配。')
+            chosen = [(shot_id, original_job, job) for shot_id, original_job, job in zip(shot_ids, original_jobs, jobs)
+                      if original_job.id in selected_ids]
+            shot_ids, original_jobs, jobs = map(list, zip(*chosen))
             source_refs = set(session.scalars(select(CreationMaterial.id).where(CreationMaterial.project_id == source.id)))
             for shot_id, job in zip(shot_ids, jobs):
                 refs = prompt_items[shot_id]['reference_ids']
@@ -195,6 +209,8 @@ def build_delivery_router(store):
                 'batch_id':str(value.batch_id),'job_ids':[j.id for j in jobs]}}, image_count=len(jobs),
                 image_model=model, stage='images',goal=data.get('goal','')+(
                     '\n电脑版A+：1464×600独立横版重排，保留手机版本。' if to_desktop else '\n手机版A+：4:3独立重排，保留桌面版本。'))
+            if value.job_ids is not None:
+                target_data[source_key]['selected_job_ids'] = selected_ids
             new_shots, new_prompts = [], []
             for shot_id, job in zip(shot_ids,jobs):
                 shot = json.loads(json.dumps(shots[shot_id])); desktop = artifact(store.directory,job.id,'result.png')
@@ -236,6 +252,7 @@ def build_delivery_router(store):
                 new_shots.append(shot)
                 style_rules = (target_data.get('visual_style_snapshot') or {}).get('rules','')
                 new_prompts.append({'shot_id':shot_id,'prompt':(desktop_prompt if to_desktop else mobile_prompt)(shot)
+                    + ('\nFINAL EDITED ARTWORK: Image 1 is the latest successful user edit. Preserve its visible text, accepted corrections and scene details. If historical copy or layout notes conflict with Image 1, follow Image 1; do not restore superseded content.\nLatest successful edit instruction (context only; already applied): '+job.edit_instruction if job.id != original_jobs[len(new_shots)-1].id else '')
                     + ('\nDesktop layout intent: ' if to_desktop else '\nMobile layout intent: ')+shot['layout']
                     + ('\nConfirmed campaign style (recompose for the target layout): '+style_rules if style_rules else ''),'reference_ids':shot['reference_ids']})
             analysis = session.get(CreationDocument,docs.get('analysis',''))

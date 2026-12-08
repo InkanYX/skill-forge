@@ -17,6 +17,7 @@ from sqlalchemy.orm import Session
 from starlette.background import BackgroundTask
 
 from app.database import ImageJob, CreativeCase
+from app.image_final_versions import latest_successful_image
 from app.image_provider import MAX_IMAGE
 
 MAX_EXPORT_IMAGES = 50
@@ -124,6 +125,14 @@ def build_export_router(engine, directory: Path):
                 rows = [found[identifier] for identifier in identifiers]
             if not rows:
                 raise HTTPException(422, '当前没有可导出的已完成图片。')
+            resolved = {}
+            for job, _ in rows:
+                if job.deleted_at:
+                    raise HTTPException(404, '部分作品已被删除，请刷新后重新选择。')
+                final = latest_successful_image(session, job)
+                case = session.scalar(select(CreativeCase).where(CreativeCase.job_id == final.id))
+                resolved.setdefault(final.id, (final, case))
+            rows = list(resolved.values())
             if any(job.status != 'succeeded' for job, _ in rows):
                 raise HTTPException(409, '仅能导出已完成图片，请取消选择未完成任务。')
             archive = build_archive(rows, directory, include_records)

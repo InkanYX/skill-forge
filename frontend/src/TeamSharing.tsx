@@ -9,7 +9,7 @@ interface SharedProject {
   id:string;project_id:string;title:string;kind:string;author:{id:string;name:string};can_manage:boolean;
   visibility:'team'|'private';version:number;source_revision:number;updated_at:string;image_count:number;material_count:number;
   snapshot?:{publish_error?:string;settings:Record<string,unknown>;history:(ProjectDocument&{stage:Stage})[];
-    materials:{id:string;name:string;kind:string;pages:number}[];images:SharedImage[];
+    materials:{id:string;name:string;kind:string;pages:number}[];images:SharedImage[];final_job_ids?:string[];
     batches:{execution_id:string;job_ids:string[];created_at:string;version_number?:number}[];feedback:unknown[];experiences:{content:Record<string,unknown>;status:string}[]};
 }
 async function request<T>(path='',method='GET',body?:unknown):Promise<T>{
@@ -68,9 +68,9 @@ export default function TeamSharing({route}:{route:string}){
   const visible=items.filter(item=>(!author||item.author.id===author)&&(!kind||item.kind===kind)&&(item.title+' '+item.author.name).toLowerCase().includes(query.toLowerCase()));
   const authors=[...new Map(items.map(item=>[item.author.id,item.author])).values()];
   const snapshot=selected?.snapshot;const published=!!selected?.version;
-  const groups=snapshot?.batches?.length?snapshot.batches.map((batch,index)=>({name:`第 ${batch.version_number||index+1} 版`,ids:batch.job_ids})):snapshot?.images?.length?[{name:'项目图片',ids:snapshot.images.map(image=>image.id)}]:[];
-  const grouped=new Set(groups.flatMap(group=>group.ids));const extras=snapshot?.images?.filter(image=>!grouped.has(image.id))||[];
-  if(extras.length)groups.push({name:'后续修改',ids:extras.map(image=>image.id)});
+  const groups=snapshot?.final_job_ids?[{name:'最终成品套图',ids:snapshot.final_job_ids}]:snapshot?.batches?.length?[{name:'最终成品套图',ids:snapshot.batches.at(-1)!.job_ids}]:snapshot?.images?.length?[{name:'项目图片',ids:snapshot.images.map(image=>image.id)}]:[];
+  // Original artwork and intermediate edits remain in the complete project archive.
+  // The gallery presents the final successful image for each version slot.
   return <section className="team-sharing">
     <div className="section-heading"><div><p className="eyebrow">TEAM WORKSPACE</p><h2>团队共享</h2></div><div className="guided-actions"><a className="button-secondary" href="#/showcases">团队完整案例</a><a className="button-secondary" href="#/learning">团队作图经验</a>{selected&&<a className="button-secondary" href={mine?'#/team?mine=1':'#/team'}>返回共享列表</a>}</div></div>
     {error&&<p role="alert" className="feedback feedback-error">{error}</p>}

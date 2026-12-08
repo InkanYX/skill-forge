@@ -43,6 +43,7 @@ from app.keyword_trends import build_trend_router
 from app.material_registry import build_material_router
 from app.sales_analysis import build_sales_router
 from app.inbound_events import RECEIVER_PATH, build_inbound_router
+from app.category_research import build_category_router, CategoryWorker
 from app.admin_center import build_admin_router
 from app.shared_credentials import configure as configure_shared_credentials
 
@@ -56,7 +57,7 @@ class HealthResponse(BaseModel):
     timestamp: datetime
 
 
-def create_app(data_dir: Path | None = None, probe=probe_models, db_url: str | None = None, connection_probe=probe_connection, enable_standard: bool | None = None, start_image_worker: bool = True, enable_auth: bool | None = None) -> FastAPI:
+def create_app(data_dir: Path | None = None, probe=probe_models, db_url: str | None = None, connection_probe=probe_connection, enable_standard: bool | None = None, start_image_worker: bool = True, enable_auth: bool | None = None, start_category_worker: bool | None = None) -> FastAPI:
     auth_enabled = data_dir is None if enable_auth is None else enable_auth
     standard_enabled = data_dir is None if enable_standard is None else enable_standard
     @asynccontextmanager
@@ -80,6 +81,10 @@ def create_app(data_dir: Path | None = None, probe=probe_models, db_url: str | N
         creation_worker = CreationWorker(image_store) if standard_enabled and engine and start_image_worker else None
         market_worker = None
         keyword_worker = None
+        category_worker = None
+        if engine and (start_image_worker if start_category_worker is None else start_category_worker):
+            if inspect_database(engine).has_table('category_studies'):
+                category_worker = CategoryWorker(image_store)
         if engine and start_image_worker:
             try:
                 if inspect_database(engine).has_table('market_queries'):
@@ -93,7 +98,9 @@ def create_app(data_dir: Path | None = None, probe=probe_models, db_url: str | N
         if creation_worker: creation_worker.start()
         if market_worker: market_worker.start()
         if keyword_worker: keyword_worker.start()
+        if category_worker: category_worker.start()
         yield
+        if category_worker: category_worker.stop()
         if keyword_worker: keyword_worker.stop()
         if market_worker: market_worker.stop()
         if creation_worker: creation_worker.stop()
@@ -112,6 +119,20 @@ def create_app(data_dir: Path | None = None, probe=probe_models, db_url: str | N
 
     @application.middleware("http")
     async def local_origin_guard(request: Request, call_next):
+        if request.url.path.startswith('/api/category-research'):
+            origin = request.headers.get('origin')
+            allowed = set(filter(None, os.environ.get('SKILL_FORGE_ALLOWED_ORIGINS', '').split(','))) | {f'http://{host}:{port}' for host in ('localhost', '127.0.0.1') for port in (5173, 8000)}
+            if origin and origin not in allowed:
+                return JSONResponse(status_code=403, content={'detail': '不允许此网页来源访问品类调研。'})
+            if request.method in ('POST', 'PUT'):
+                raw = bytearray()
+                async for chunk in request.stream():
+                    if len(raw) + len(chunk) > 100000:
+                        return JSONResponse(status_code=413, content={'detail': '调研请求不能超过 100 KB。'})
+                    raw.extend(chunk)
+                if request.headers.get('content-type', '').split(';')[0] != 'application/json':
+                    return JSONResponse(status_code=415, content={'detail': '请使用 JSON 请求。'})
+                request._body = bytes(raw)
         if request.url.path.startswith(('/api/material-registry','/api/sales-analysis')):
             origin = request.headers.get('origin')
             allowed = set(filter(None,os.environ.get('SKILL_FORGE_ALLOWED_ORIGINS','').split(','))) | {f'http://{host}:{port}' for host in ('localhost','127.0.0.1') for port in (5173,8000)}
@@ -142,7 +163,7 @@ def create_app(data_dir: Path | None = None, probe=probe_models, db_url: str | N
             asset_upload = request.url.path.startswith('/api/products/') and request.url.path.endswith('/assets')
             package_import = request.url.path == '/api/skill-packages/import'
             agent_upload = request.url.path == '/api/agent/runs'
-            creation_upload = request.url.path.startswith('/api/creation-projects/') and request.url.path.endswith('/materials')
+            creation_upload = request.url.path.startswith('/api/creation-projects/') and request.url.path.endswith(('/materials', '/recolor'))
             if (request.url.path.startswith("/api/image-jobs") or asset_upload or image_verification or package_import or agent_upload or creation_upload) and request.method == "POST" and (content_type != "multipart/form-data" or not length.isdecimal() or int(length) > 21 * 1024 * 1024):
                 return JSONResponse(status_code=413, content={"detail": "请使用不超过 20 MB 的参考图片或技能包提交。"})
             bodyless_post = request.method == 'POST' and (not length.isdecimal() or int(length) == 0)
@@ -160,6 +181,8 @@ def create_app(data_dir: Path | None = None, probe=probe_models, db_url: str | N
         if request.url.path.startswith('/api/keyword-rankings'):
             response.headers['Cache-Control'] = 'no-store'
         if request.url.path.startswith(('/api/material-registry','/api/sales-analysis')):
+            response.headers['Cache-Control'] = 'no-store'
+        if request.url.path.startswith('/api/category-research'):
             response.headers['Cache-Control'] = 'no-store'
         return response
 
@@ -208,6 +231,7 @@ def create_app(data_dir: Path | None = None, probe=probe_models, db_url: str | N
     application.include_router(build_material_router(engine, directory))
     application.include_router(build_sales_router(engine, directory))
     application.include_router(build_inbound_router(engine))
+    application.include_router(build_category_router(image_store))
     router = APIRouter(prefix="/api")
 
     @router.get("/system/status", tags=["system"])
