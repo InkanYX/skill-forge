@@ -1,0 +1,22 @@
+.ecom-single { --ecom-accent: #1c665b; }
+.ecom-intro { display: grid; grid-template-columns: 1.6fr 1fr; gap: 2rem; padding: 2.5rem; margin-bottom: 1.5rem; border: 1px solid #d7e3db; border-radius: 20px; background: radial-gradient(ellipse at 100% 0%, #dae9e2 0, transparent 65%), #f3f6f0; color: #193e37; }
+.ecom-intro h3 { font: 500 clamp(1.7rem, 2.5vw, 2.8rem)/1.3 Georgia, 'Noto Serif SC', serif; margin: .8rem 0 1rem; letter-spacing: -.03em; }
+.ecom-intro p { max-width: 40rem; line-height: 1.85; color: #52675f; }
+.ecom-intro ol { list-style: none; display: grid; align-content: center; padding: 0 0 0 2rem; margin: 0; border-left: 1px solid #c6d8cc; }
+.ecom-intro li { padding: 1rem 0; display: flex; align-items: center; gap: 1.2rem; }
+.ecom-intro li b { font: italic 1.5rem Georgia, serif; color: #668b7c; }
+.ecom-card-heading { margin-bottom: 1.3rem; }
+.ecom-card-heading > span { color: var(--ecom-accent); font-size: .7rem; letter-spacing: .16em; }
+.ecom-card-heading h3 { margin: .5rem 0; }
+.ecom-purpose-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: .75rem; }
+.ecom-purpose-grid button { text-align: left; position: relative; border: 1px solid #dce3df; background: #fbfcfa; padding: 1rem 1.2rem; border-radius: 12px; display: grid; grid-template-columns: 2rem 1fr; gap: .35rem .65rem; transition: border-color .18s, background .18s, transform .18s; color: inherit; }
+.ecom-purpose-grid button:hover { transform: translateY(-2px); border-color: #86a89b; }
+.ecom-purpose-grid button.is-selected { background: #eaf3ed; border-color: var(--ecom-accent); box-shadow: inset 0 0 0 1px var(--ecom-accent); }
+.ecom-purpose-grid button i { grid-row: span 2; font: normal 1.6rem Georgia, serif; color: var(--ecom-accent); }
+.ecom-purpose-grid button strong { font-size: .95rem; }
+.ecom-purpose-grid button span { color: #64736c; font-size: .8rem; line-height: 1.6; }
+.ecom-single .workflow-subnav button[aria-current=step] { background: var(--ecom-accent); color: white; }
+.ecom-single fieldset { min-width: 0; border: 0; padding: 0; margin: 0; }
+.ecom-single form > fieldset { display: grid; gap: 1.25rem; }
+@media (max-width: 1000px) { .ecom-intro { grid-template-columns: 1fr; } .ecom-intro ol { border-left: 0; padding-left: 0; } .ecom-purpose-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+@media (prefers-reduced-motion: reduce) { .ecom-purpose-grid button { transition: none; } .ecom-purpose-grid button:hover { transform: none; } }

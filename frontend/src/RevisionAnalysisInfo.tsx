@@ -11,6 +11,11 @@ export default function RevisionAnalysisInfo({item}:{item:ImageRecord}) {
     {analysis.intent&&<p>需求理解：{analysis.intent.user_issue}</p>}
     {analysis.visual_observations&&<details><summary>图片实际分析</summary><p className="case-prompt">{analysis.visual_observations}</p></details>}
     {analysis.edit_reference?.available&&<p>实际编辑底图已加载并完成视觉分析。</p>}
+    {analysis.image_mode&&<p>制作方式：{analysis.image_mode==='composite'?'原图合成 · 不调用生图接口':'基于底图编辑'}</p>}
+    {!!analysis.selected_assets?.length&&<details open><summary>本次实际选用的素材 · {analysis.selected_assets.length} 张</summary><ul>{analysis.selected_assets.map(asset=><li key={asset.material_id}>
+      <strong>{asset.name}</strong><p>{asset.usage}</p>
+      {asset.box&&analysis.image_mode==='composite'&&<small>放置区域（左、上、右、下）：{asset.box.map(value=>`${Math.round(value*100)}%`).join('、')} · 保持原图比例</small>}
+    </li>)}</ul></details>}
     {!!analysis.edit_reference_reads?.length&&<details><summary>编辑底图核对记录</summary><ul>{analysis.edit_reference_reads.map((read,index)=><li key={index}>
       {read.crop?`局部：${read.crop.join(', ')}`:'全图'}{read.question&&` · ${read.question}`}
       <p className="case-prompt">{read.observation}</p>

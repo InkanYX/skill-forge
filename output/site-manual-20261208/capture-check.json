@@ -1,0 +1,15 @@
+{
+  "pageErrors": [],
+  "unmatched": [
+    "/api/products",
+    "/api/creation-projects/research-service",
+    "/api/creation-projects/templates",
+    "/api/templates",
+    "/api/market-insights/studies",
+    "/api/category-research/studies",
+    "/api/category-research/products",
+    "/api/workflow-cases"
+  ],
+  "site": "http://192.168.19.136:8080",
+  "note": "Current deployed frontend, locally intercepted demo data. No production API calls, writes or paid calls."
+}

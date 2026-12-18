@@ -12,6 +12,7 @@ from sqlalchemy.orm import Session
 
 from app.database import ImageJob
 from app.image_provider import GenerationError
+from app.revision_assets import RevisionAsset
 
 
 CORRECTION_POLICY = (
@@ -35,6 +36,8 @@ class RevisionPlan(RevisionIntent):
     correction_steps: list[str] = Field(min_length=1, max_length=16)
     uncertainties: list[str] = Field(default_factory=list, max_length=16)
     prompt: str = Field(min_length=1, max_length=32000)
+    image_mode: Literal['edit', 'composite'] = 'edit'
+    selected_assets: list[RevisionAsset] = Field(default_factory=list, max_length=7)
 
 
 def parse_model(schema, reply):
@@ -143,12 +146,13 @@ def prepare_revision(store, owner, profile, directory: Path, requirements, refer
         if not reference:
             raise GenerationError('修改来源图片缺失，未改成无参考重画。')
         artwork = reference[0] if isinstance(reference, list) else reference
+        artwork_preview = preview_bytes(io.BytesIO(artwork), False)
         url, key, model = store.resolve_text(owner)
         vision_url, vision_key, vision_model = store.resolve_vision(owner, check=True)
         record.update(text_model=model, vision_model=vision_model)
         progress('inspecting', '正在按本次要求查看当前图片')
         observations = _vision(vision_url, vision_key, vision_model,
-            preview_bytes(io.BytesIO(artwork), False),
+            artwork_preview,
             CORRECTION_POLICY + '\n查看实际编辑底图，描述用户指定位置的现状、可见问题及修改建议。'
             '即使没有明显错误，也应说明如何实现用户期望，不自行扩大修改范围。'
             '\n本次要求：' + context['user_instruction']
@@ -159,26 +163,60 @@ def prepare_revision(store, owner, profile, directory: Path, requirements, refer
         record['visual_observations'] = observations[:16000]
         record['edit_reference'] = {'source_job_id': context['source_job_id'], 'available': True,
             'role': 'actual_edit_input', 'sha256': hashlib.sha256(artwork).hexdigest()}
-        materials, tools = [], []
+        record['edit_reference_reads'].append({'method': 'initial_vision', **record['edit_reference']})
+        from langchain_core.tools import tool
+
+        @tool
+        def view_edit_image(question: str = '') -> str:
+            """查看本轮实际编辑底图。需要复核当前成图或定位错误时调用，无需用户补传图片。"""
+            progress('planning', '正在复核本轮实际编辑底图')
+            observation = _vision(vision_url, vision_key, vision_model, artwork_preview,
+                CORRECTION_POLICY + '\n这是本轮实际编辑底图，不是产品参考图或历史文字描述。'
+                '\n本次要求：' + context['user_instruction'] + '\n重点查看：' + question[:4000],
+                reference=None, parameters=store.parameters(owner, 'vision'))
+            if not observation or not observation.strip():
+                raise GenerationError('编辑底图复核未返回有效结果，未调用生图模型。')
+            record['edit_reference_reads'].append({'method': 'view_edit_image',
+                **record['edit_reference'], 'question': question[:4000], 'observation': observation[:16000]})
+            return json.dumps({'edit_reference': record['edit_reference'],
+                'observation': observation[:16000]}, ensure_ascii=False)
+
+        project_id = None
+        materials, tools = [], [view_edit_image]
         if enabled:
             project_id, materials = revision_materials(store.engine, context['source_job_id'])
             record.update(material_project_id=project_id, materials=materials)
 
             def inspect_material(preview, label):
                 progress('planning', '正在查看已勾选允许读取的产品资料')
-                observation = _vision(vision_url, vision_key, vision_model, preview,
-                    CORRECTION_POLICY + '\n' + label + '\n只分析与本次要求有关的信息：' + context['user_instruction'],
-                    parameters=store.parameters(owner, 'vision'))
+                observation = _vision(vision_url, vision_key, vision_model, artwork_preview,
+                    CORRECTION_POLICY + '\n' + label
+                    + '\n产品参考图是本次读取的上传资料，仅作为结构或外观依据；待分析图片是本轮实际编辑底图。'
+                    '必须同时对照两张图片，指出底图哪些可见部位应如何修改。不能把参考图当成待修改成图，'
+                    '也不能因资料图中没有底图而要求用户重新上传。不可见或不能确认的细节明确说明。'
+                    '\n只分析与本次要求有关的信息：' + context['user_instruction'],
+                    reference=preview, parameters=store.parameters(owner, 'vision'))
                 if not observation or not observation.strip():
                     raise GenerationError('产品资料分析未返回有效结果，未调用生图模型。')
                 return observation[:16000]
 
             if materials:
-                tools = material_tools(store.directory, project_id, materials, reads, image_inspector=inspect_material)
+                tools.extend(material_tools(store.directory, project_id, materials, reads, image_inspector=inspect_material))
         progress('planning', '正在按本次要求整理编辑提示词')
         messages = [
             {'role': 'system', 'content': '你是图片编辑策划师。' + CORRECTION_POLICY
              + '理解用户要求，结合当前底图观察和产品信息卡制定直接可执行的方案。'
+             'edit_reference 标识已加载的本轮实际底图，reference_observations 是本轮对该图片的直接视觉分析，'
+             '不是旧图描述。需要进一步查看或定位时调用 view_edit_image；读取上传图片会同时对照该底图。'
+             '不要因为策划消息使用文字承载视觉观察而宣称底图缺失或要求补传。'
+             '用户要求选用上传图片作图时，先用 view_material 查看，再在 selected_assets 填写 material_id 和 usage；'
+             '选中的实际图片文件将与底图一起交给图片编辑接口，最多选7张，不得只在提示词写文件名。'
+             'image_mode=edit 用于参考结构、融入场景或修改其他画面内容。'
+             '只有用户明确要求原图不重画、直接放入/贴入画面，且本轮仅需此合成操作时，image_mode=composite；'
+             '为每张素材填写 box=[左,上,右,下]，为相对于当前底图的0到1坐标。'
+             'composite 将按比例完整放入该区域，保留素材现有背景和透明度，不会自动抠图、移除旧物或重做场景。'
+             '若需抠图或场景融合应选择 edit，不能承诺像素不变。位置不明确但能从底图与要求合理判断时可规划位置；'
+             '若关键位置存在歧义则提出最小必要问题。未授权读取资料时 selected_assets 必须为空。'
              + ('用户允许按需读取上传资料；仅查与修改直接相关的文件或页码，不必通读。' if enabled else
                 '本轮未授权读取上传文件，不要求用户补传已有材料，也不调用上传资料读取工具。')
              + 'prompt 为自包含英文编辑提示词，描述要修改什么及如何修改；上图文字保留用户要求的语言。'
@@ -186,6 +224,7 @@ def prepare_revision(store, owner, profile, directory: Path, requirements, refer
              '只返回符合 output_schema 的 JSON。'},
             {'role': 'user', 'content': json.dumps({'revision_mode': 'user_first',
                 'user_instruction': context['user_instruction'], 'product_card': record['product_card'],
+                'edit_reference': record['edit_reference'],
                 'reference_observations': record['visual_observations'], 'materials': materials,
                 'output_schema': RevisionPlan.model_json_schema()}, ensure_ascii=False)}]
         provider = lambda messages, tools: _chat(url, key, model, messages, tools, timeout=300, parameters=store.parameters(owner, 'text'))
@@ -208,7 +247,12 @@ def prepare_revision(store, owner, profile, directory: Path, requirements, refer
         record['used_skills'] = [{'name': item['name'], 'version': item['version']} for item in reading['used_skills']]
         (directory / 'revision-planning-response.txt').write_text(reply if isinstance(reply, str) else json.dumps(reply, ensure_ascii=False), encoding='utf-8')
         plan = parse_model(RevisionPlan, reply)
-        prompt = plan.prompt.strip()
+        from app.revision_assets import prepare_assets
+        asset_instructions = prepare_assets(store.directory, directory, profile, plan,
+            project_id, materials, reads, artwork)
+        prompt = plan.prompt.strip() + asset_instructions
+        plan.prompt = prompt
+        record.update(image_mode=plan.image_mode, selected_assets=profile.get('revision_assets', []))
         record.update(plan=plan.model_dump(), intent=plan.model_dump(exclude={'prompt', 'observed_issues', 'correction_steps', 'uncertainties'}))
         (directory / 'revision-prompt-draft.txt').write_text(prompt, encoding='utf-8')
         (directory / 'prompt.txt').write_text(prompt, encoding='utf-8')

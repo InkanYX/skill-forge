@@ -36,11 +36,20 @@ def hide_deleted_projects(state):
 def isolate_personal_reads(state):
     """Apply to entities, counts, nested queries and primary-key/file lookups alike.
 
-    Worker sessions have no request principal. Team sharing reads only its own
-    snapshot table, never bypasses this filter to expose live personal records.
+    Worker sessions have no request principal. Project sharing uses snapshots;
+    monitor team reads use a narrowly checked entity/table allowlist below.
     """
     user = principal.get()
     if not user or not state.is_select: return
+    if state.execution_options.get('monitor_team_read'):
+        # Only explicit monitor entity reads may use live team visibility.
+        # Never exempt mail preferences, credentials or other personal models.
+        from app.competitor_monitor_models import MonitorTarget, MonitorReference, MonitorRun, MonitorEvent, MonitorDiscovery
+        allowed = {MonitorTarget, MonitorReference, MonitorRun, MonitorEvent, MonitorDiscovery}
+        entities = [item.get('entity') for item in state.statement.column_descriptions]
+        tables = {model.__table__ for model in allowed}
+        if entities and all(entity in allowed for entity in entities) and all(table in tables for table in state.statement.get_final_froms()):
+            return
     from app.database import (OwnedRecord, CreationProject, CreationMaterial, CreationDocument,
         CreationExecution, AgentRun, AgentStep, AgentArtifact, CreativeSkill, SkillRevision, SkillPackage, SkillVersion, SkillFile)
     owner = user['id']

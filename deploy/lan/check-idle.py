@@ -40,6 +40,14 @@ def main():
                 from app.category_research import CategoryStudy
                 counts['category_studies'] = session.scalar(select(func.count()).select_from(CategoryStudy).where(
                     CategoryStudy.status.in_(('queued', 'running'))))
+            if inspect(engine).has_table('monitor_runs'):
+                from app.competitor_monitor_models import MonitorRun
+                counts['monitor_runs'] = session.scalar(select(func.count()).select_from(MonitorRun).where(
+                    MonitorRun.status.in_(('queued', 'running', 'waiting_for_verification'))))
+            if inspect(engine).has_table('monitor_discoveries'):
+                from app.competitor_monitor_models import MonitorDiscovery
+                counts['monitor_discoveries'] = session.scalar(select(func.count()).select_from(MonitorDiscovery).where(
+                    MonitorDiscovery.status.in_(('queued', 'running', 'waiting_for_verification'))))
         print(json.dumps({"active_or_queued": counts}))
         return 1 if any(counts.values()) else 0
     finally:

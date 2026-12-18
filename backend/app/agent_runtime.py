@@ -195,9 +195,10 @@ def _chat(base_url: str, key: str, model: str, messages: list, tools: list | Non
 
 
 def _vision(base_url: str, key: str, model: str, image: bytes, question: str,
-            reference: bytes | None = None, parameters: dict | None = None) -> str:
+            reference: bytes | list[bytes] | None = None, parameters: dict | None = None) -> str:
     content = [{'type': 'text', 'text': question}]
-    for label, picture in [('产品参考图（身份依据）', reference), ('待分析图片', image)]:
+    refs = reference if isinstance(reference, list) else [reference] if reference is not None else []
+    for label, picture in [*[(f'产品参考图 {index + 1}（身份或结构依据）' if len(refs)>1 else '产品参考图（身份依据）', picture) for index, picture in enumerate(refs)], ('待分析图片', image)]:
         if picture is not None:
             data = base64.b64encode(jpeg_preview(picture)).decode('ascii')
             content.extend([{'type': 'text', 'text': label},

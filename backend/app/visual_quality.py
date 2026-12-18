@@ -10,6 +10,13 @@ def product_review_reference(reference, manifest):
             return content
     return None
 
+
+def product_review_references(reference, manifest):
+    """Keep all identity/detail evidence, excluding style-only artwork."""
+    refs = reference if isinstance(reference, list) else [reference] if reference is not None else []
+    return [picture for index, picture in enumerate(refs)
+            if index >= len(manifest) or manifest[index].get('role') not in ('style', '风格参考', '排版参考')]
+
 MAIN_SCENE_RULES = '''商品套图首图默认制作有吸引力、符合产品真实用途的场景图；在产品保真、无文字、无人物的硬边界内，场景美感和第一眼吸引力是首要视觉目标。只在用户明确指定白底或其他背景时覆盖默认场景；历史白底方案不自动成为新策划默认。
 允许符合用途且尺度合理的无品牌道具：车棚可停放无标识车辆，凉亭可布置户外家具、坐垫与绿植，宴会篷可布置桌椅和低矮花艺；按当前产品结构、尺寸和安装状态选择，不机械套用案例。道具从属于产品，保留主要轮廓、入口与关键结构，不改产品来容纳道具，不暗示包含物、容量或未经证实的性能；非包含物说明放在图外记录，不给首图加字。
 首图 copy 为空，禁止任何可读文字、标题、参数、图标、徽章、水印、边框、人物、背景人群、剪影及人物倒影；不出现第三方品牌、可识别车标、车牌文字或角色形象。产品原有标识优先通过合理机位避开，不伪造或替换品牌，也不以无字为由擅改产品结构；无法兼顾时在图需明确冲突。

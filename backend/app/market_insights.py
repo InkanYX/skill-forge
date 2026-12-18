@@ -2,6 +2,7 @@
 import hashlib
 import json
 import os
+import re
 import threading
 from datetime import datetime, timezone
 from pathlib import Path
@@ -16,6 +17,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Mapped, Session, mapped_column
 
 from app.database import Base
+from app.research_records import record_owners
 from app.sellersprite import SellerSpriteClient, ResearchError, shared_key
 from app.admin_policy import QuotaExceeded, reserve_attempt
 
@@ -70,6 +72,12 @@ def xiyou_key():
 
 class MarketClient(SellerSpriteClient):
     allowed_tools = frozenset(TOOLS.values())
+    rpc_tool_names = {
+        'category.search': 'category_search',
+        'category.report.detail': 'category_report_detail',
+        'category.trend': 'category_trend',
+        'category.top.list': 'category_top_list',
+    }
 
 
 class XiyouClient(SellerSpriteClient):
@@ -177,7 +185,7 @@ def query_view(row, session=None):
             return query_view(source, session) | {'id': row.id, 'study_id': row.study_id,
                 'created_at': row.created_at, 'reused_from': source.id,
                 'billing': {'chargedUnits': 0} if row.provider == 'sellersprite' else {'cost_credits': 0}}
-    return {'id': row.id, 'study_id': row.study_id, 'provider': row.provider, 'section': row.section,
+    return {'id': row.id, 'study_id': row.study_id, 'owner_id': row.owner_id, 'provider': row.provider, 'section': row.section,
         'tool': row.tool, 'arguments': json.loads(row.arguments), 'status': row.status,
         'result': result, 'error': row.error, 'created_at': row.created_at, 'updated_at': row.updated_at,
         'reused_from': result.get('_reused_from'),
@@ -190,7 +198,7 @@ def study_view(row, user):
         'can_edit': not user or row.owner_id == user['id'] or user.get('role') == 'admin'}
 
 
-def process_market_one(engine, clients=None):
+def process_market_one(engine, clients=None, store=None):
     with Session(engine) as session:
         row = session.scalar(select(MarketQuery).where(MarketQuery.status == 'queued').order_by(MarketQuery.created_at).limit(1))
         if row is None: return False
@@ -199,6 +207,14 @@ def process_market_one(engine, clients=None):
         session.commit()
         if claimed.rowcount != 1: return True
         provider, tool, arguments, owner = row.provider, row.tool, json.loads(row.arguments), row.owner_id
+    if tool == 'local.joint_market.collect':
+        from app.joint_research import process_joint
+        process_joint(engine, identifier, store=store, clients=(clients or {}).get('joint'))
+        return True
+    if tool == 'local.competitor.collect':
+        from app.market_competitors import process_competitor, CompetitorClient
+        process_competitor(engine, identifier, (clients or {}).get('competitor', CompetitorClient))
+        return True
     try:
         client_type = (clients or {'sellersprite': MarketClient, 'xiyou': XiyouClient})[provider]
         with client_type() as client:
@@ -222,8 +238,9 @@ def process_market_one(engine, clients=None):
 
 
 class MarketWorker:
-    def __init__(self, engine):
+    def __init__(self, engine, store=None):
         self.engine, self.stop_event = engine, threading.Event()
+        self.store = store
         self.thread = threading.Thread(target=self.run, daemon=True, name='market-insights')
 
     def start(self):
@@ -236,7 +253,7 @@ class MarketWorker:
 
     def run(self):
         while not self.stop_event.is_set():
-            try: worked = process_market_one(self.engine)
+            try: worked = process_market_one(self.engine, store=self.store)
             except Exception: worked = False
             self.stop_event.wait(.5 if worked else 2)
 
@@ -245,7 +262,7 @@ class MarketWorker:
         self.thread.join(timeout=2)
 
 
-def build_market_router(engine):
+def build_market_router(engine, store=None):
     router = APIRouter(prefix='/api/market-insights', tags=['market-insights'])
 
     def require_engine():
@@ -260,11 +277,20 @@ def build_market_router(engine):
     def services():
         return {'sellersprite': bool(shared_key()), 'xiyou': bool(xiyou_key()), 'shared': True}
 
-    @router.get('/studies')
-    def studies(request: Request):
+    @router.get('/record-owners')
+    def owners():
         require_engine()
         with Session(engine) as session:
-            return [study_view(row, request.state.user) for row in session.scalars(select(MarketStudy).order_by(MarketStudy.created_at.desc()))]
+            return record_owners(session, select(MarketStudy.owner_id))
+
+    @router.get('/studies')
+    def studies(request: Request, scope: Literal['mine', 'team'] = 'mine', owner_id: str = ''):
+        require_engine()
+        with Session(engine) as session:
+            query = select(MarketStudy)
+            if scope == 'mine': query = query.where(MarketStudy.owner_id == (request.state.user or {}).get('id', 'local'))
+            elif owner_id: query = query.where(MarketStudy.owner_id == owner_id)
+            return [study_view(row, request.state.user) for row in session.scalars(query.order_by(MarketStudy.created_at.desc()))]
 
     @router.post('/studies', status_code=201)
     def create(body: StudyInput, request: Request):
@@ -292,6 +318,20 @@ def build_market_router(engine):
             if not study_view(row, request.state.user)['can_edit']: raise HTTPException(403, '只有作者和管理员可修改调研笔记。')
             row.notes = body.notes; session.commit()
             return study_view(row, request.state.user)
+
+    @router.get('/studies/{identifier}/report')
+    def report(identifier: UUID, provider: Literal['sellersprite', 'xiyou'], category_id: str,
+               month: str = ''):
+        from app.market_report import build_market_report
+        require_engine()
+        if not category_id or len(category_id) > 400: raise HTTPException(422, '请先选择一个类目。')
+        if month and not re.fullmatch(r'\d{4}-(0[1-9]|1[0-2])', month): raise HTTPException(422, '月份格式应为 YYYY-MM。')
+        if provider == 'xiyou' and not month: raise HTTPException(422, '西柚报告需要选择统计月份。')
+        with Session(engine) as session:
+            row = get_study(session, identifier)
+            queries = [query_view(q, session) for q in session.scalars(select(MarketQuery).where(MarketQuery.study_id == row.id))]
+            return build_market_report({'title': row.title, 'marketplace': row.marketplace, 'notes': row.notes}, queries,
+                                       provider, category_id, month)
 
     @router.post('/studies/{identifier}/queries')
     def submit(identifier: UUID, body: QueryInput, request: Request):
@@ -356,9 +396,15 @@ def build_market_router(engine):
             user = request.state.user
             if user and user['id'] != row.owner_id and user.get('role') != 'admin': raise HTTPException(403, '只有发起人或管理员可解除待确认状态。')
             if row.status != 'unknown': raise HTTPException(409, '仅结果待确认的查询需要人工核对。')
+            if row.tool == 'local.joint_market.collect' and any(c.get('status') in ('pending', 'unknown') for c in json.loads(row.result or '{}').get('calls', [])):
+                raise HTTPException(409, '请在市场研究室逐项核对来源请求的实际费用，不能直接解除待确认状态。')
             row.active_key = None; row.status = 'failed'; row.updated_at = now()
             row.error = '已人工确认服务商状态；可显式刷新，原记录保留。'
             session.commit()
             return query_view(row)
 
+    from app.market_competitors import register_competitor_routes
+    register_competitor_routes(router, engine, require_engine, get_study)
+    from app.joint_research import register_joint_routes
+    register_joint_routes(router, engine, require_engine, store)
     return router

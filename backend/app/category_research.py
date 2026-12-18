@@ -254,15 +254,14 @@ def shared_view(session, row, actor, detail=True):
 
 
 def collect_amazon(settings, engine, owner, identifier):
-    from app.sellersprite import SellerSpriteClient
+    from app.sellersprite import SellerSpriteClient, review_arguments
     from app.product_research import ResearchSettings, normalized_reviews, _safe_data
     from app.admin_policy import reserve_attempt
     steps, billing, warnings = {}, [], []
     with SellerSpriteClient() as client:
         for asin in settings['asins']:
             for label, stars in (('negative', [1, 2, 3]), ('positive', [4, 5])):
-                args = {'marketplace': 'UK' if settings['market'] == 'GB' else settings['market'],
-                        'asin': asin, 'star': stars, 'sort': 'HELPFUL_DESC', 'limit': 10}
+                args = review_arguments(asin, 'UK' if settings['market'] == 'GB' else settings['market'], stars, 10)
                 try:
                     reserve_attempt(engine, owner, 'research', identifier)
                     data = _safe_data(client.call('asin.review.list', args))
@@ -270,6 +269,8 @@ def collect_amazon(settings, engine, owner, identifier):
                     warnings.append('站内查询未完成，可能已扣额度。本轮停止站内调用，成功结果保留；请核对服务商状态。')
                     break
                 steps[asin + label] = {'name': 'asin.review.list', 'status': 'succeeded', 'arguments': args, 'data': data}
+                if data.get('allStarsDone') is False:
+                    warnings.append('卖家精灵正在异步采集评论，当前返回库内快照；稍后可重新采集站内评论。')
                 if isinstance(data, dict) and data.get('billing'):
                     billing.append(data['billing'])
             if warnings:
@@ -530,13 +531,21 @@ def build_category_router(store):
             session.add(row)
             return view(row)
 
+    @router.get('/record-owners')
+    def owners(request: Request):
+        from app.research_records import record_owners
+        owner(request)
+        with Session(store.engine) as session:
+            return record_owners(session, select(CategoryStudy.owner_id).where(CategoryStudy.status != 'deleted'))
+
     @router.get('/team/studies')
-    def team_studies(request: Request):
+    def team_studies(request: Request, owner_id: str = ''):
         actor = owner(request)
         with Session(store.engine) as session:
+            query = select(CategoryStudy).where(CategoryStudy.status != 'deleted')
+            if owner_id: query = query.where(CategoryStudy.owner_id == owner_id)
             return [shared_view(session, row, actor, False) for row in session.scalars(
-                select(CategoryStudy).where(CategoryStudy.status != 'deleted')
-                .order_by(CategoryStudy.updated_at.desc()).limit(500))]
+                query.order_by(CategoryStudy.updated_at.desc()).limit(500))]
 
     def load_shared(session, identifier):
         row = session.get(CategoryStudy, str(identifier))

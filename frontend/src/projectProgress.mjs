@@ -16,7 +16,17 @@ export function productionProgress(project) {
   return result;
 }
 
+export function isEcomSingle(project) {
+  const skill = project?.skill || project?.settings?.skill;
+  return skill?.mode === 'isolated' && skill.workflow === 'ecom-details-image' && skill.options?.scope === 'single';
+}
+
+export function planningDestination(project, stage = 'brief') {
+  return `#/${isEcomSingle(project) ? 'ecom-single' : stage === 'images' ? 'studio' : 'planning'}?project=${encodeURIComponent(project.id)}${stage === 'images' && !isEcomSingle(project) ? '' : '&stage=' + stage}`;
+}
+
 export function projectDestination(project) {
+  if (isEcomSingle(project)) return planningDestination(project, project.documents?.prompts?.confirmed_at || project.images?.length || project.batches?.length ? 'images' : project.documents?.brief?.confirmed_at ? 'prompts' : ['brief', 'prompts', 'images'].includes(project.stage) ? project.stage : 'brief');
   const id = encodeURIComponent(project.id);
   if (project.kind === 'product') return `#/products?project=${id}`;
   // Historical images must not hide newly invalidated planning work.

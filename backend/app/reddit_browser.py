@@ -2,6 +2,7 @@
 import os
 import re
 import time
+from contextlib import ExitStack, contextmanager
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from threading import Lock
@@ -46,9 +47,9 @@ def post_url(value):
 def blocked_reason(text):
     value = text.casefold()
     if any(x in value for x in ('blocked by network security', 'your request has been blocked', 'too many requests')):
-        return 'Reddit 拒绝了当前浏览器连接；本轮已停止，未自动重试。'
+        return 'Reddit 已通过网络安全策略拒绝当前连接；网站明确拒绝访问，等待或清理会话无法保证恢复。本轮已停止，未自动重试。'
     if any(x in value for x in ('prove your humanity', 'verify you are human', 'complete the challenge', '确认您是真人', '验证您是真人')):
-        return 'Reddit 要求人工验证。请在服务器弹出的独立 Chrome 窗口中完成验证，采集会自动继续；不会自动点击验证码。'
+        return 'Reddit 要求人工验证。'
     return ''
 
 
@@ -71,83 +72,170 @@ POST_SCRIPT = """() => {
 }"""
 
 
+@contextmanager
+def open_reddit_page(network, directory, *, manual):
+    """Restore the December 8 launch options and native browser networking."""
+    from playwright.sync_api import sync_playwright
+
+    with ExitStack() as stack:
+        runtime = stack.enter_context(sync_playwright())
+        options = {'headless': not manual, 'viewport': {'width': 1400, 'height': 1000}}
+        channel = os.environ.get('SKILL_FORGE_REDDIT_CHANNEL', '')
+        if channel not in ('', 'chromium', 'chrome', 'msedge'):
+            raise ValueError('Unsupported Reddit browser channel')
+        if channel in ('chrome', 'msedge'):
+            options['channel'] = channel
+        context = runtime.chromium.launch_persistent_context(str(directory), **options)
+        stack.callback(context.close)
+
+        def guard(route):
+            if allowed_resource(route.request.url):
+                route.continue_()
+            else:
+                route.abort()
+
+        context.route('**/*', guard)
+        # The dedicated profile belongs to this owner. Reuse its first page;
+        # do not clear cookies or attach to a person's ordinary Chrome session.
+        page = context.pages[0] if context.pages else context.new_page()
+        page.set_default_timeout(15000)
+        yield page
+
+
+class RedditNativeNetwork:
+    """Diagnostics only; use the browser's existing OS network configuration."""
+
+    platform = 'reddit'
+
+    def public_info(self):
+        return {'policy': 'reddit-native-browser-v1', 'dns_resolver': 'browser',
+                'forward_proxy': False, 'launch_config': '2026-12-08'}
+
+
 class RedditBrowser:
     def __init__(self, directory, progress):
         self.directory, self.progress = directory, progress
-        self.runtime = self.context = None
+        self.stack = None
+        self.stage = 'startup'
+        self.homepage_ready = False
+
+    def record_denial(self, text):
+        """Save the matched phrase and stage, without cookies or page content."""
+        matched = re.search(r'blocked by network security|your request has been blocked|too many requests|'
+                            r'prove your humanity|verify you are human|complete the challenge|确认您是真人|验证您是真人',
+                            text, re.IGNORECASE)
+        self.progress(access_check={'stage': self.stage,
+            'matched_phrase': matched.group(0) if matched else '',
+            'classification': 'page_text_match'})
 
     def __enter__(self):
-        try:
-            from playwright.sync_api import sync_playwright
-        except ImportError:
-            raise SourceError('Reddit 浏览器依赖未安装；请安装项目依赖及 Playwright Chromium。') from None
-        self.headed = os.environ.get('SKILL_FORGE_REDDIT_HEADED') == '1'
-        self.runtime = sync_playwright().start()
+        self.headed = os.environ.get('SKILL_FORGE_REDDIT_HEADED',
+            os.environ.get('SKILL_FORGE_MONITOR_MANUAL_VERIFICATION', '0')) == '1'
+        self.stack = ExitStack()
         try:
             self.directory.mkdir(parents=True, exist_ok=True)
-            options = {'headless': not self.headed, 'viewport': {'width': 1400, 'height': 1000}}
-            channel = os.environ.get('SKILL_FORGE_REDDIT_CHANNEL', '')
-            if channel in ('chrome', 'msedge'):
-                options['channel'] = channel
-            self.context = self.runtime.chromium.launch_persistent_context(str(self.directory), **options)
-            self.context.route('**/*', lambda route: route.continue_() if allowed_resource(route.request.url) else route.abort())
-            self.page = self.context.pages[0] if self.context.pages else self.context.new_page()
-            self.page.set_default_timeout(15000)
+            network = RedditNativeNetwork()
+            self.network = network
+            self.page = self.stack.enter_context(open_reddit_page(network, self.directory, manual=self.headed))
+            self.progress(browser_driver='Playwright', browser_session='owner-persistent', network=network.public_info())
             return self
         except Exception:
-            self.runtime.stop()
-            raise SourceError('Reddit 独立浏览器启动失败；请检查浏览器安装、显示环境或会话目录是否被占用。') from None
+            self.stack.close()
+            raise SourceError('Reddit 独立浏览器启动失败；请检查 Playwright 对应浏览器是否已安装、桌面采集进程及专用会话是否被占用。') from None
 
     def __exit__(self, *_):
-        try:
-            if self.context:
-                self.context.close()
-        finally:
-            if self.runtime:
-                self.runtime.stop()
+        if self.stack:
+            self.stack.close()
+
+    def check_verification(self):
+        verified = False
+        text = self.page.locator('body').inner_text(timeout=15000)
+        reason = blocked_reason(text)
+        if reason:
+            self.record_denial(text)
+        if reason and '人工验证' in reason:
+            if not self.headed:
+                raise SourceError('Reddit 要求人工验证；当前为无窗口模式，没有打开验证窗口。请启用桌面采集进程后手动重试。', fatal=True)
+            self.page.bring_to_front()
+            self.progress(phase='verification_required', message='请在服务器桌面的 Reddit 浏览器窗口中完成人工验证；本轮最多等待 3 分钟，完成后自动继续。')
+            end = time.monotonic() + 180
+            while reason and '人工验证' in reason and time.monotonic() < end:
+                if self.page.is_closed():
+                    raise SourceError('Reddit 人工验证窗口已关闭；本轮已结束，请手动重新采集。', fatal=True)
+                self.page.wait_for_timeout(1000)
+                reason = blocked_reason(self.page.locator('body').inner_text(timeout=5000))
+            if not reason:
+                verified = True
+                self.progress(phase='reading', message='人工验证已完成，继续官网采集。')
+            elif '人工验证' in reason:
+                reason = 'Reddit 人工验证等待已结束，浏览器窗口已关闭；本轮未取得新内容，请手动重新采集并在等待期间完成验证。'
+        if reason:
+            raise SourceError(reason, fatal=True)
+        return verified
 
     def open(self, url):
+        response = None
+        stage = 'navigation'
         try:
             response = self.page.goto(url, wait_until='domcontentloaded', timeout=35000)
-            if response and response.status in (401, 403, 429):
+            self.progress(http_status=getattr(response, 'status', None))
+            stage = 'verification'
+            # A 403 challenge can still be completed by the human in this exact
+            # context. A plain access denial remains terminal, without retries.
+            verified = self.check_verification()
+            if response and response.status in (401, 403, 429) and not (response.status == 403 and verified):
                 raise SourceError(f'Reddit 返回 HTTP {response.status}，本轮停止，未自动重试。', fatal=True)
-            text = self.page.locator('body').inner_text(timeout=15000)
-            reason = blocked_reason(text)
-            if reason and '人工验证' in reason and self.headed:
-                self.progress(phase='verification_required', message=reason)
-                end = time.monotonic() + 180
-                while reason and time.monotonic() < end:
-                    self.page.wait_for_timeout(1000)
-                    reason = blocked_reason(self.page.locator('body').inner_text(timeout=5000))
-                if not reason:
-                    self.progress(phase='reading', message='人工验证已完成，继续官网采集。')
-            if reason:
-                raise SourceError(reason, fatal=True)
-        except SourceError:
+        except SourceError as error:
+            if response and response.status in (401, 403, 429) and '人工验证' not in str(error):
+                raise SourceError(f'Reddit 返回 HTTP {response.status}。{error}', fatal=True) from None
             raise
-        except Exception:
-            raise SourceError('Reddit 页面连接或加载失败；本轮未重复请求，请检查服务器浏览器网络。', fatal=True) from None
+        except Exception as error:
+            diagnostic = self.network.public_info()
+            # Persist the failing stage without storing provider URLs, cookies
+            # or raw browser exception arguments.
+            self.progress(network=diagnostic, browser_error={'stage': stage, 'type': type(error).__name__})
+            if diagnostic.get('dns_failures'):
+                message = 'Reddit 加密 DNS 解析失败；请检查服务器到 DNS 服务的 HTTPS 连接。'
+            elif diagnostic.get('connection_timeouts'):
+                message = 'Reddit 网络连接超时；解析已完成，但当前网络出口未能连接目标站点。'
+            elif isinstance(error, TimeoutError) or type(error).__name__ == 'TimeoutError':
+                message = 'Reddit 浏览器页面控制通道超时；页面未完成读取，不能认定为 DNS 故障或人工验证等待。'
+            else:
+                message = 'Reddit 页面连接或动态加载失败；未取得可读搜索页，不能当作没有搜索结果。'
+            raise SourceError(message + '本轮已停止，未自动重复请求。', fatal=True) from None
 
     def search(self, query):
-        self.open('https://www.reddit.com/search/?' + urlencode({'q': query, 'type': 'posts'}))
+        # Start with the official home page in the same persistent session.
+        # A denial here is terminal: never navigate around it to search.
+        if not self.homepage_ready:
+            self.stage = 'homepage'
+            self.progress(phase='opening_homepage', message='正在打开 Reddit 官网首页。')
+            self.open('https://www.reddit.com/')
+            self.homepage_ready = True
         try:
-            # Use the public search page. Reddit also renders a hidden input[name=q],
-            # so filling the first matching input can time out despite a working session.
+            # The successful December 8 reader used this official search page.
+            # Dynamic/hidden homepage inputs are not a reliable prerequisite.
+            # Recheck the existing page before any subsequent query as well.
+            self.check_verification()
+            self.stage = 'search_navigation'
+            self.progress(phase='searching', message='首页检查通过，正在搜索 Reddit 官网帖子：' + query)
+            self.open('https://www.reddit.com/search/?' + urlencode({'q': query, 'type': 'posts'}))
+            self.stage = 'search_results'
             self.page.wait_for_function("() => document.querySelector('a[href*=\"/comments/\"]') || /blocked by network security|prove your humanity|no results|找不到结果/i.test(document.body.innerText)", timeout=20000)
-            reason = blocked_reason(self.page.locator('body').inner_text())
-            if reason:
-                raise SourceError(reason, fatal=True)
+            self.check_verification()
             return self.page.locator('a[href*="/comments/"]').evaluate_all(
                 '(links) => links.map(a => ({url:a.href,title:a.innerText || a.getAttribute("aria-label") || ""}))')
         except SourceError:
             raise
-        except Exception:
-            raise SourceError('Reddit 官网搜索尚未加载出可读取结果；未使用搜索摘要替代正文。') from None
+        except Exception as error:
+            self.progress(browser_error={'stage': self.stage, 'type': type(error).__name__})
+            raise SourceError('Reddit 官网搜索结果未完成加载；已停止本轮，未把首页内容当作搜索结果。', fatal=True) from None
 
     def post(self, url, comment_limit):
+        self.stage = 'post'
         self.open(url)
         try:
-            self.page.wait_for_selector('shreddit-post', state='attached', timeout=20000)
+            self.page.locator('shreddit-post').wait_for(state='attached', timeout=20000)
             # A comment shell can exist before the text arrives. Wait for body text, not node count.
             try:
                 self.page.wait_for_function("""() => [...document.querySelectorAll('shreddit-comment')].some(c =>
@@ -162,7 +250,7 @@ class RedditBrowser:
             for _ in range(3):
                 if len(comments) >= comment_limit:
                     break
-                self.page.mouse.wheel(0, 900)
+                self.page.evaluate('() => window.scrollBy(0, 900)')
                 self.page.wait_for_timeout(1200)
                 latest = self.page.evaluate(POST_SCRIPT)
                 if latest:
@@ -177,7 +265,7 @@ class RedditBrowser:
 
 def collect_reddit(settings, directory, progress=None, session_factory=RedditBrowser):
     progress = progress or (lambda **_: None)
-    result = {'status': 'running', 'strategy': 'reddit-official-browser', 'discovered': 0, 'attempted': 0,
+    result = {'status': 'running', 'strategy': 'reddit-official-browser', 'browser_driver': 'Playwright', 'discovered': 0, 'attempted': 0,
               'succeeded': 0, 'scanned_comments': 0, 'filtered_comments': 0, 'pages': [], 'searches': [], 'warnings': [],
               'scope': '官网搜索后读取实际帖子及已加载评论；仅为有上限的公开样本，未遍历全部评论。评论中的参数、争议和更正属于用户陈述，未经独立核实。'}
     rows, seen_rows, queue, seen_posts = [], set(), [], set()
@@ -187,6 +275,9 @@ def collect_reddit(settings, directory, progress=None, session_factory=RedditBro
         return [], {**result, 'status': 'failed', 'error': '另一个 Reddit 浏览器采集正在运行，请稍后重试。'}
 
     def notify(**extra):
+        # Keep diagnostics in the final result too: the category worker replaces
+        # its progress snapshot with this result once collection finishes.
+        result.update({key: extra[key] for key in ('http_status', 'browser_error', 'browser_driver', 'browser_session', 'access_check') if key in extra})
         progress(**{**result, **extra})
 
     def enqueue(items):
@@ -262,6 +353,8 @@ def collect_reddit(settings, directory, progress=None, session_factory=RedditBro
     except Exception:
         result.update(status='partial' if rows else 'failed', error='Reddit 浏览器采集中断，未重复发送请求。')
     finally:
+        if 'browser' in locals() and getattr(browser, 'network', None) is not None:
+            result['network'] = browser.network.public_info()
         _browser_lock.release()
     result.update(phase='finished', retrieved=len(rows))
     return rows, result

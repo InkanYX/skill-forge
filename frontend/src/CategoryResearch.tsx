@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
+import ResearchRecordScope from './ResearchRecordScope';
 import { apiFetch } from './apiFetch';
 import './category-research.css';
 
@@ -51,10 +52,10 @@ function EvidenceImport({study,source,onClose,onSaved}:{study:Study;source:strin
 
 function SourceCard({source,result,enabled,count,imported,keywords,disabled,onCollect,onSettings,onImport}:{source:string;result?:SourceResult;enabled:boolean;count:number;imported:number;keywords:string[];disabled:boolean;onCollect:()=>void;onSettings:()=>void;onImport:()=>void}){
   const blocked=enabled&&!!result&&['empty','failed','verification_required'].includes(result.status);
-  const needsVerification=result?.phase==='verification_required'||result?.status==='verification_required';
+  const needsVerification=result?.phase==='verification_required'&&result?.status==='running';
   const outcome=!result?'按来源独立运行，成功内容自动保存。':needsVerification?(result.message||result.error||'请在服务器的独立 Chrome 窗口中完成人工验证。'):result.status==='running'?(result.message||'正在请求来源，已保存证据不会丢失。'):blocked?(result.error||(result.attempted?'已尝试读取链接，但没有取得有效正文。':'没有发现可读取的相关链接，尚未进入正文采集。')):`本轮新增 ${result.new_count??result.retrieved??0} 条，已与历史证据去重。`;
   return <article data-source={source} className={'cr-source-card '+(!enabled?'is-disabled ':blocked?'is-blocked ':'')}>
-    <div className="cr-card-heading"><span className={'cr-source-mark '+source} aria-hidden="true">{sourceMarks[source]}</span><div><strong>{sources[source]}</strong><small>{sourceDescriptions[source]}</small></div><span className={'cr-source-status '+(blocked?'attention':'')}>{enabled?result?(statuses[result.status]||result.status):'等待采集':'未启用'}</span></div>
+    <div className="cr-card-heading"><span className={'cr-source-mark '+source} aria-hidden="true">{sourceMarks[source]}</span><div><strong>{sources[source]}</strong><small>{sourceDescriptions[source]}</small></div><span className={'cr-source-status '+(blocked||needsVerification?'attention':'')}>{enabled?needsVerification?'等待人工验证':result?(statuses[result.status]||result.status):'等待采集':'未启用'}</span></div>
     <div className="cr-card-metric"><strong>{count}<small>条累计证据</small></strong>{imported>0&&<span>含 {imported} 条人工补录</span>}</div>
     {enabled&&<p className="cr-source-outcome">{outcome}</p>}
     {enabled&&needsVerification&&<p role="status">验证窗口在运行后台的电脑上打开。验证后本轮会自动继续；若等待已结束，请点击重新采集。不会要求你在网站中提交 Reddit 密码。</p>}
@@ -107,6 +108,7 @@ function TeamResearch({study,busy,onCopy}:{study:Study;busy:boolean;onCopy:()=>v
 
 export default function CategoryResearch(){
   const [team,setTeam]=useState(new URLSearchParams(window.location.hash.split('?')[1]||'').get('scope')==='team');
+  const [ownerId,setOwnerId]=useState('');
   const [list,setList]=useState<Study[]>([]),[selected,setSelected]=useState(''),[study,setStudy]=useState<Study>(),[services,setServices]=useState<Record<string,boolean>>({});
   const [products,setProducts]=useState<{id:string;title:string}[]>([]),[product,setProduct]=useState('');
   const [error,setError]=useState(''),[notice,setNotice]=useState(''),[busy,setBusy]=useState(false),[creating,setCreating]=useState(false);
@@ -124,12 +126,12 @@ export default function CategoryResearch(){
   const analyzing=!!(working&&study?.action==='analyze');
   const analysisFailed=study?.status==='failed'&&study?.action==='analyze';
   const blockedSources=study?.settings.sources.filter(x=>['empty','failed','verification_required'].includes(study.data?.source_results[x]?.status||'')||study.data?.source_results[x]?.phase==='verification_required')||[];
-  useEffect(()=>{let alive=true;Promise.all([request<Study[]>((team?'/team':'')+'/studies'+(trash?'?deleted=true':'')),request<Record<string,boolean>>('/services'),request<{id:string;title:string}[]>('/products')]).then(([items,service,itemsProducts])=>{
+  useEffect(()=>{let alive=true;Promise.all([request<Study[]>((team?'/team':'')+'/studies'+(team?'?owner_id='+encodeURIComponent(ownerId):trash?'?deleted=true':'')),request<Record<string,boolean>>('/services'),request<{id:string;title:string}[]>('/products')]).then(([items,service,itemsProducts])=>{
     if(!alive)return;
     setList(items);setServices(service);setProducts(itemsProducts);
     const saved=new URLSearchParams(window.location.hash.split('?')[1]||'').get('study');
     const next=items.find(x=>x.id===saved)||items[0];setSelected(next?.id||'');setCreating(!next&&!trash&&!team);
-  }).catch(e=>{if(alive)setError(e.message);});return()=>{alive=false;};},[trash,team]);
+  }).catch(e=>{if(alive)setError(e.message);});return()=>{alive=false;};},[trash,team,ownerId]);
   useEffect(()=>{
     if(!selected){setStudy(undefined);return;}let alive=true;
     const load=()=>request<Study>((team?'/team':'')+'/studies/'+selected+(trash?'?deleted=true':'')).then(data=>{if(alive){setStudy(data);setList(items=>items.map(x=>x.id===data.id?data:x));}}).catch(e=>{if(alive)setError(e.message);});
@@ -171,9 +173,9 @@ export default function CategoryResearch(){
   }
   function download(){if(!study)return;const blob=new Blob([JSON.stringify(study,null,2)],{type:'application/json'});const url=URL.createObjectURL(blob);const link=document.createElement('a');link.href=url;link.download='category-research-'+study.id+'.json';link.click();URL.revokeObjectURL(url);}
   return <section className="category-research" aria-labelledby="category-title">
-    <header className="cr-heading"><div><span className="cr-eyebrow">RESEARCH STUDIO / 品类需求调研</span><h1 id="category-title">让每个产品决策，有据可循。</h1><p>从真实讨论出发，发现需求，再找到产品的机会。</p></div>{team?<button onClick={()=>scope(false)}>返回我的调研</button>:<button className="button-primary" disabled={trash||busy} onClick={()=>{setCreating(true);setError('');}}>＋ 新建品类调研</button>}</header>
-    <nav className="cr-scope-tabs" aria-label="调研记录范围"><button aria-pressed={!team} disabled={busy} onClick={()=>scope(false)}>我的调研</button><button aria-pressed={team} disabled={busy} onClick={()=>scope(true)}>团队调研</button><span>所有账号的调研自动共享，复制后独立使用。</span></nav>
-    <div className="cr-layout"><aside className="cr-studies" aria-label="品类调研记录"><h2>{trash?'回收站':team?'团队调研':'我的调研'} <small>{list.length}</small></h2><label className="cr-study-search">查找调研<input type="search" placeholder="名称或关键词" value={studySearch} onChange={e=>setStudySearch(e.target.value)}/></label>{!team&&<button className="cr-trash-link" onClick={()=>{setSelected('');setStudy(undefined);setCreating(false);setTrash(!trash);setError('');window.history.replaceState(null,'','#/category-research');}}>{trash?'← 返回研究档案':'查看回收站'}</button>}{list.filter(item=>(item.title+' '+(item.author_name||'')+' '+item.settings.keywords.join(' ')).toLowerCase().includes(studySearch.toLowerCase())).map(item=><button key={item.id} className={selected===item.id&&!creating?'active':''} onClick={()=>select(item.id)}><strong>{item.title}</strong>{team&&<small>{item.author_name}{item.is_mine?' · 我的记录':''}</small>}<span>{item.settings.market} · {statuses[item.status]||item.status}</span><small>{item.evidence_count} 条证据 · {date(item.updated_at)}</small></button>)}{!list.length&&<p>{trash?'回收站为空。':team?'暂无团队调研。':'建立第一份研究，让每个卖点有据可查。'}</p>}</aside>
+    <header className="cr-heading"><div><span className="cr-eyebrow">RESEARCH STUDIO / 品类需求调研</span><h1 id="category-title">让每个产品决策，有据可循。</h1><p>从真实讨论出发，发现需求，再找到产品的机会。</p></div>{team?<button onClick={()=>scope(false)}>返回我的记录</button>:<button className="button-primary" disabled={trash||busy} onClick={()=>{setCreating(true);setError('');}}>＋ 新建品类调研</button>}</header>
+    <ResearchRecordScope endpoint="/api/category-research" scope={team?'team':'mine'} ownerId={ownerId} disabled={busy} onChange={(next,id)=>{setOwnerId(id);scope(next==='team');}}/>
+    <div className="cr-layout"><aside className="cr-studies" aria-label="品类调研记录"><h2>{trash?'回收站':team?'团队记录':'我的记录'} <small>{list.length}</small></h2><label className="cr-study-search">查找调研<input type="search" placeholder="名称或关键词" value={studySearch} onChange={e=>setStudySearch(e.target.value)}/></label>{!team&&<button className="cr-trash-link" onClick={()=>{setSelected('');setStudy(undefined);setCreating(false);setTrash(!trash);setError('');window.history.replaceState(null,'','#/category-research');}}>{trash?'← 返回研究档案':'查看回收站'}</button>}{list.filter(item=>(item.title+' '+(item.author_name||'')+' '+item.settings.keywords.join(' ')).toLowerCase().includes(studySearch.toLowerCase())).map(item=><button key={item.id} className={selected===item.id&&!creating?'active':''} onClick={()=>select(item.id)}><strong>{item.title}</strong>{team&&<small>{item.author_name}{item.is_mine?' · 我的记录':''}</small>}<span>{item.settings.market} · {statuses[item.status]||item.status}</span><small>{item.evidence_count} 条证据 · {date(item.updated_at)}</small></button>)}{!list.length&&<p>{trash?'回收站为空。':team?'暂无团队调研。':'建立第一份研究，让每个卖点有据可查。'}</p>}</aside>
     <div className="cr-content">
       {error&&<p className="feedback" role="alert">{error}</p>}{notice&&<p className="cr-notice" role="status">{notice}</p>}
       {creating?<form className="cr-panel cr-form" onSubmit={e=>{e.preventDefault();void create();}}><span className="cr-eyebrow">01 / 定义品类，不预设答案</span><h2>你想了解哪一类产品？</h2>

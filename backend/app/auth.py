@@ -16,6 +16,8 @@ from sqlalchemy.exc import IntegrityError
 from app.database import UserAccount, LoginSession, ModelConfiguration, ImageConfiguration, ImageJob
 
 COOKIE='sf_login'
+IMPERSONATION_COOKIE='sf_impersonation'
+IMPERSONATION_SECONDS=60*60
 SESSION_SECONDS=12*60*60
 
 def now(): return datetime.now(timezone.utc).isoformat()
@@ -70,13 +72,29 @@ class AuthService:
         self.dummy_hash=hash_password('unused-timing-reference-password')
     def require_db(self):
         if self.engine is None: raise HTTPException(503,'请配置数据库并执行迁移。')
-    def current(self,token):
+    def current(self,token,impersonation=None):
         if not token or len(token)!=43 or self.engine is None:return None
         with Session(self.engine) as session:
             login=session.get(LoginSession,digest(token))
             if not login or login.expires_at<time.time():return None
             user=session.get(UserAccount,login.user_id)
-            return user_view(user) if user and user.is_active else None
+            if not user or not user.is_active:return None
+            if not impersonation:return user_view(user)
+            delegated=self.delegated_session(session,token,impersonation)
+            if user.role!='admin' or user.must_change_password or delegated is None:return None
+            target=session.get(UserAccount,delegated.user_id)
+            if not target or not target.is_active or target.must_change_password:return None
+            return user_view(target) | {'impersonation':{'admin_id':user.id,'admin_name':user.display_name,
+                'admin_username':user.username,'expires_at':delegated.expires_at}}
+    def delegated_session(self,session,token,ticket,allow_expired=False):
+        if not isinstance(ticket,str) or len(ticket)!=108:return None
+        delegated_token,separator,signature=ticket.partition('.')
+        expected=hmac.new(token.encode(),('sf-impersonation:'+delegated_token).encode(),hashlib.sha256).hexdigest()
+        if not separator or not hmac.compare_digest(signature,expected):return None
+        # Namespaced hash prevents the delegated token being used as a normal sf_login session.
+        delegated=session.get(LoginSession,digest('sf-delegated:'+delegated_token))
+        if not delegated or (not allow_expired and delegated.expires_at<time.time()):return None
+        return delegated
     def set_cookie(self,response,token,request):
         response.set_cookie(COOKIE,token,httponly=True,samesite='strict',secure=request.url.scheme=='https',max_age=SESSION_SECONDS,path='/')
     def new_session(self,session,user_id):
@@ -111,15 +129,17 @@ def build_auth_router(service):
     router=APIRouter(prefix='/api',tags=['accounts'])
     def admin(request):
         user=getattr(request.state,'user',None)
-        if not user or user['role']!='admin':raise HTTPException(403,'此功能仅限管理员。')
+        if not user or user['role']!='admin' or user.get('impersonation'):raise HTTPException(403,'此功能仅限管理员本人；请先返回管理员账号。')
         return user
     @router.get('/auth/me')
     def me(request:Request):
         service.require_db()
-        user=service.current(request.cookies.get(COOKIE))
+        user=service.current(request.cookies.get(COOKIE),request.cookies.get(IMPERSONATION_COOKIE))
         with Session(service.engine) as session:
             setup=session.scalar(select(func.count()).select_from(UserAccount))==0
-        return {'authenticated':bool(user),'user':user,'setup_required':setup}
+        actor=service.current(request.cookies.get(COOKIE))
+        return {'authenticated':bool(user),'user':user,'setup_required':setup,
+            'can_return_admin':bool(request.cookies.get(IMPERSONATION_COOKIE) and actor and actor['role']=='admin')}
     @router.post('/auth/login')
     def login(request:Request,response:Response,data:LoginInput):
         service.require_db();service.rate_limit(request)
@@ -138,17 +158,57 @@ def build_auth_router(service):
                 result=user_view(row)
         if failed:raise HTTPException(401,'账号或密码不正确，或账号暂不可用。')
         service.set_cookie(response,token,request)
+        response.delete_cookie(IMPERSONATION_COOKIE,path='/')
         return result
+    @router.post('/admin/users/{identifier}/impersonate')
+    def impersonate(request:Request,response:Response,identifier:UUID):
+        actor=admin(request)
+        with Session(service.engine) as session,session.begin():
+            target=session.get(UserAccount,str(identifier),with_for_update=True)
+            if target is None:raise HTTPException(404,'账号不存在。')
+            if target.id==actor['id']:raise HTTPException(409,'当前已经是该账号。')
+            if not target.is_active:raise HTTPException(409,'账号已停用，不能进入。')
+            if target.must_change_password:raise HTTPException(409,'该账号需先由本人完成首次改密，暂不能代登录。')
+            delegated_token=secrets.token_urlsafe(32)
+            delegated=LoginSession(token_hash=digest('sf-delegated:'+delegated_token),user_id=target.id,
+                expires_at=time.time()+IMPERSONATION_SECONDS)
+            session.add(delegated)
+            signature=hmac.new(request.cookies[COOKIE].encode(),('sf-impersonation:'+delegated_token).encode(),hashlib.sha256).hexdigest()
+            from app.admin_center import audit
+            audit(session,actor,'member.impersonation.start',target.id)
+        response.set_cookie(IMPERSONATION_COOKIE,delegated_token+'.'+signature,httponly=True,samesite='strict',
+            secure=request.url.scheme=='https',max_age=IMPERSONATION_SECONDS,path='/')
+        return {'message':'已进入该账号，有效期最长1小时。'}
+    @router.post('/auth/impersonation/stop')
+    def stop_impersonation(request:Request,response:Response):
+        actor=service.current(request.cookies.get(COOKIE))
+        if not actor or actor['role']!='admin':raise HTTPException(403,'请使用有效的管理员登录返回。')
+        with Session(service.engine) as session,session.begin():
+            delegated=service.delegated_session(session,request.cookies.get(COOKIE,''),request.cookies.get(IMPERSONATION_COOKIE,''),allow_expired=True)
+            if delegated:
+                from app.admin_center import audit
+                audit(session,actor,'member.impersonation.stop',delegated.user_id)
+                session.delete(delegated)
+        response.delete_cookie(IMPERSONATION_COOKIE,path='/')
+        return actor
     @router.post('/auth/logout')
     def logout(request:Request,response:Response):
         service.require_db()
         with Session(service.engine) as session,session.begin():
+            actor=service.current(request.cookies.get(COOKIE))
+            delegated=service.delegated_session(session,request.cookies.get(COOKIE,''),request.cookies.get(IMPERSONATION_COOKIE,''),allow_expired=True)
+            if delegated and actor and actor['role']=='admin':
+                from app.admin_center import audit
+                audit(session,actor,'member.impersonation.logout',delegated.user_id)
+                session.delete(delegated)
             session.execute(delete(LoginSession).where(LoginSession.token_hash==digest(request.cookies.get(COOKIE,''))))
         response.delete_cookie(COOKIE,path='/')
+        response.delete_cookie(IMPERSONATION_COOKIE,path='/')
         return {'message':'已退出登录。'}
     @router.post('/auth/password')
     def password(request:Request,response:Response,data:PasswordChange):
         service.require_db()
+        if request.cookies.get(IMPERSONATION_COOKIE):raise HTTPException(403,'代登录期间不能修改账号密码，请先返回管理员。')
         current=service.current(request.cookies.get(COOKIE))
         if not current:raise HTTPException(401,'请先登录。')
         with Session(service.engine) as session,session.begin():

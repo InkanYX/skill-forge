@@ -15,6 +15,8 @@ export interface ImageRecord {
   }; execution_result?: {
     revision_analysis?: {stage:string;source_job_id:string;user_instruction:string;text_model?:string;vision_model?:string;
       read_uploaded_materials?:boolean;product_card?:Record<string,unknown>;
+      image_mode?:'edit'|'composite';
+      selected_assets?:{material_id:string;name:string;usage:string;box?:number[]|null}[];
       use_revision_skill?:boolean;skill_mode?:string;used_skills?:{name:string;version:string}[];
       error?:string;visual_observations?:string;prompt_checks?:{severity:string;message:string}[];
       edit_reference?:{source_job_id:string;available:boolean;role:string};
@@ -28,7 +30,7 @@ export interface ImageRecord {
       files: {path: string; method?: string; chars?: number; error?: string}[]; reused_preparation?: boolean};
     native_pixels?: number[]; review?: {status: string; notes?: string};
     agent_review?: {status: 'passed' | 'rework' | 'uncertain'; summary: string; method: string;
-      compared_reference: boolean; updated_at: string; checks: {item: string; status: string; detail: string}[]};
+      compared_reference: boolean; compared_reference_count?:number; updated_at: string; checks: {item: string; status: string; detail: string}[]};
   };
   id: string; task_id: string; task_index: number; config_name: string; model_name: string;
   status: string; message: string; prompt: string; size: string; mode: string;

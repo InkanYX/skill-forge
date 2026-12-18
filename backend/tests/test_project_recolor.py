@@ -137,3 +137,93 @@ def test_team_keeps_previous_complete_set_while_new_plan_incomplete(project_setu
         profile=json.loads(new.execution_profile);profile['source_documents']['brief']=new_id;new.execution_profile=json.dumps(profile)
         data['batches'].append({'execution_id':str(uuid4()),'shot_ids':['scene'],'job_ids':[new.id]})
         assert final_project_set(session,row,data)==original['job_ids']
+
+
+def upload_recolor(client, value, images=None):
+    return client.post('/api/creation-projects/recolor-upload', data=value, files=[
+        *(('images', (name, raw, 'image/png')) for name, raw in (images or [('底图一.png', png()), ('底图二.png', png()+b'second')])),
+        ('file', ('颜色参考.png', png()+b'color-reference', 'image/png'))])
+
+
+def test_uploaded_recolor_keeps_sources_separate_and_queues_real_edits(project_setup):
+    client,store,engine,directory,_=project_setup
+    enable_edit(engine)
+    value={'request_id':str(uuid4()),'title':'外部底图换色','color_name':'炭灰',
+        'change_parts':'顶篷布','preserve_parts':'其他部件及文字场景','image_model':'image-editor'}
+    buffer=io.BytesIO();Image.new('RGB',(24,16),'blue').save(buffer,format='PNG')
+    second=buffer.getvalue()
+    images=[('底图一.png',png()),('底图二.png',second)]
+    result=upload_recolor(client,value,images)
+    assert result.status_code==202,result.text
+    target=result.json()
+    assert target['recolor_source']['mode']=='upload'
+    assert target['stage']=='images' and target['busy']
+    shots=target['documents']['brief']['content']['shots']
+    assert [s['name'] for s in shots]==['底图一.png','底图二.png']
+    assert [s['size'] for s in shots]==['12x8','24x16']
+    assert shots[0]['reference_ids'][0]!=shots[1]['reference_ids'][0]
+    for index,shot in enumerate(shots):
+        refs=shot['reference_ids']
+        assert len(refs)==2 and refs[1]==target['recolor_source']['color_material_id']
+        assert material_path(directory,target['id'],refs[0]).read_bytes()==(second if index else png())
+        assert material_path(directory,target['id'],refs[1]).read_bytes()==png()+b'color-reference'
+    assert upload_recolor(client,value,images).json()['id']==target['id']
+    assert upload_recolor(client,{**value,'change_parts':'框架'},images).status_code==409
+    assert process_creation_one(store)
+    updated=client.get('/api/creation-projects/'+target['id']).json()
+    assert len(updated['images'])==2
+    assert all(i['mode']=='edit' for i in updated['images'])
+    assert [i['size'] for i in updated['images']]==['12x8','24x16']
+    for job in updated['images']:
+        assert job['execution_profile']['reference_manifest'][0]['usage'].startswith('实际待换色底图')
+        assert 'user-uploaded artwork' in job['prompt']
+    with Session(engine) as session:
+        assert len(list(session.scalars(select(CreationExecution))))==1
+
+
+@pytest.mark.parametrize('issue',['invalid','pdf','too-many','too-large','total','capability','foreign'])
+def test_uploaded_recolor_rejects_invalid_inputs_without_side_effects(project_setup,issue,monkeypatch):
+    client,store,engine,directory,_=project_setup
+    enable_edit(engine)
+    value={'request_id':str(uuid4()),'title':'换色','color_name':'灰',
+        'change_parts':'顶布','preserve_parts':'其他部件','image_model':'image-editor'}
+    images=None
+    if issue=='invalid': images=[('假图片.png',b'invalid-image')]
+    if issue=='pdf':
+        buffer=io.BytesIO();Image.new('RGB',(12,8),'white').save(buffer,format='PDF')
+        images=[('说明书.pdf',buffer.getvalue())]
+    if issue=='too-many': images=[(str(i)+'.png',png()) for i in range(17)]
+    if issue=='too-large': images=[('过大.png',png()+b'0'*(20*1024*1024))]
+    if issue=='total': monkeypatch.setattr('app.upload_recolor.MAX_TOTAL',len(png())*2)
+    if issue=='capability':
+        with Session(engine) as session,session.begin():
+            config=session.scalar(select(ImageConfiguration));options=json.loads(config.model_settings)
+            options['image-editor']['capabilities']={'edit':{'state':'unsupported'}}
+            config.model_settings=json.dumps(options)
+    if issue=='foreign':
+        result=upload_recolor(client,value)
+        assert result.status_code==202,result.text
+        with Session(engine) as session,session.begin():
+            session.get(CreationProject,result.json()['id']).owner_id='another-account'
+        assert upload_recolor(client,value).status_code==404
+        return
+    before=list((directory/'creation-projects').glob('*/materials'))
+    result=upload_recolor(client,value,images)
+    assert result.status_code in (409,422),result.text
+    assert list((directory/'creation-projects').glob('*/materials'))==before
+    with Session(engine) as session:
+        assert not list(session.scalars(select(CreationExecution)))
+        assert not list(session.scalars(select(ImageJob)))
+
+
+def test_uploaded_recolor_accepts_multi_image_body_over_single_image_limit(project_setup):
+    client,_,engine,_,_=project_setup
+    enable_edit(engine)
+    value={'request_id':str(uuid4()),'title':'大图批量换色','color_name':'灰',
+        'change_parts':'顶布','preserve_parts':'其他部件','image_model':'image-editor'}
+    # Native references retain their original bytes; aggregate multipart uploads
+    # must not be rejected by the older 21 MB single-material body limit.
+    raw=png()+b'0'*(11*1024*1024)
+    result=upload_recolor(client,value,[('一.png',raw),('二.png',raw)])
+    assert result.status_code==202,result.text
+    assert len(result.json()['materials'])==3

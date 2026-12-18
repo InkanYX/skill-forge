@@ -73,10 +73,13 @@ def format_feedback(text, error):
 
 class BriefResponseRepair:
     """Keep accepted shots and merge only explicitly requested design fields."""
-    SHOT_FIELDS = {'design', 'production', 'visual_concept'}
+    SHOT_FIELDS = {'design', 'production', 'visual_concept', 'ecom_template'}
     GLOBAL_FIELDS = {'production_version', 'art_direction', 'planning_summary'}
 
-    def __init__(self, directory: Path):
+    def __init__(self, directory: Path, *, allow_reference_updates=False):
+        self.allow_reference_updates = allow_reference_updates
+        if allow_reference_updates:
+            self.SHOT_FIELDS = self.SHOT_FIELDS | {'reference_ids', 'evidence_pages'}
         self.directory = directory
         self.document = None
         self.shot_ids = set()
@@ -146,7 +149,7 @@ class BriefResponseRepair:
             if identifier not in self.shot_ids or identifier in seen:
                 raise ValueError('不得补全未报错的图片、新增图片或重复提交同一张。')
             if set(item) - {'id', *self.SHOT_FIELDS}:
-                raise ValueError('逐张补全只能修改 design、production、visual_concept，保留原有事实和策划。')
+                raise ValueError('逐张补全只能修改允许的制作字段：' + '、'.join(sorted(self.SHOT_FIELDS)) + '；保留原有事实和策划。')
             seen.add(identifier)
             shots[identifier].update({key: value for key, value in item.items() if key != 'id'})
         result.update({key: value for key, value in patch.items() if key != 'shot_updates'})
@@ -156,7 +159,9 @@ class BriefResponseRepair:
         self.document = deepcopy(document)
         self.shot_ids = set(issues)
         self.global_fields = set(global_issues)
-        return ('保留当前草稿的产品事实、图片数量、顺序、主题、文案和参考图选择；已通过检查的图片不要重写。'
+        reference_note = ('仅出错图片可按结构覆盖清单补选 reference_ids、evidence_pages，production中同步更新参考角色和覆盖依据；不得猜造来源。'
+                          if self.allow_reference_updates else '保留参考图选择。')
+        return ('保留当前草稿的产品事实、图片数量、顺序、主题和文案；已通过检查的图片不要重写。' + reference_note +
                 '仅返回补全 JSON：{"shot_updates":[{"id":"出错图片原ID","design":{...},'
                 '"production":{...},"visual_concept":{...}}]}。每张仅提供需要修正的字段，'
                 '提供的 design/production/visual_concept 必须各自完整；程序将按 ID 合并后重新校验整套图需。'

@@ -43,7 +43,8 @@ $env:SKILL_FORGE_ALLOWED_HOSTS = '127.0.0.1,localhost,{0}' -f $Settings.LanAddre
 $env:SKILL_FORGE_ALLOWED_ORIGINS = $PublicUrl
 $env:PYTHONUTF8 = '1'
 $env:PYTHONUNBUFFERED = '1'
-$env:SKILL_FORGE_REDDIT_CHANNEL = 'chrome'
+$env:SKILL_FORGE_CATEGORY_EXTERNAL_WORKER = if (Test-Path (Join-Path $RuntimeRoot 'category-desktop-worker.enabled')) { '1' } else { '0' }
+$env:SKILL_FORGE_MONITOR_EXTERNAL_WORKER = '1'
 $env:XDG_CONFIG_HOME = Join-Path $RuntimeRoot 'config'
 $env:XDG_DATA_HOME = Join-Path $RuntimeRoot 'data'
 New-Item -ItemType Directory -Path (Join-Path $RuntimeRoot 'logs'), (Join-Path $RuntimeRoot 'pids') -Force | Out-Null

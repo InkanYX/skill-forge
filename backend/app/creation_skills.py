@@ -27,6 +27,8 @@ PURPOSE_FILES = {
 def planning_snapshot(engine, directory, owner, snapshot, image_type):
     """Resolve active built-ins while retaining personal skill selections."""
     snapshot = refresh_builtin_snapshot(engine, directory, owner, snapshot)
+    if snapshot.get('workflow_selection'):
+        return snapshot
     catalog = {item['skill_id']: dict(item) for item in
                [snapshot['primary'], *snapshot.get('companions', []), *snapshot.get('catalog', [])]}
     def required(name):
@@ -99,6 +101,22 @@ def select_skill(engine, directory: Path, owner, selection: dict | None = None,
 
 
 def snapshot_for(engine, directory: Path, owner, prompt: str, selection=None, inherited=None, purpose_hint='') -> dict:
+    from app.image_workflows import isolated, normalize, required_resources, NAMES
+    if isolated(selection):
+        chosen = normalize(selection)
+        with Session(engine) as session:
+            package = session.scalar(select(SkillPackage).where(SkillPackage.name == chosen['workflow'], SkillPackage.source == 'builtin'))
+        if package is None:
+            seed_builtin(engine, directory)
+            with Session(engine) as session:
+                package = session.scalar(select(SkillPackage).where(SkillPackage.name == chosen['workflow'], SkillPackage.source == 'builtin'))
+        if package is None or not package.current_version_id:
+            raise HTTPException(422, '所选独立制作技能未启用，请检查技能库。')
+        item = select_skill(engine, directory, owner, {'skill_id': package.id})
+        return {'primary': item, 'catalog': [item], 'companions': [], 'pinned': [item['skill_id']],
+                'allow_auto': False, 'selection_mode': 'isolated', 'workflow_selection': chosen,
+                'purpose': purpose_for(purpose_hint or prompt), 'builtin_policy_revision': BUILTIN_POLICY_REVISION,
+                'required_resources': {item['skill_id']: required_resources(chosen)}}
     if not selection and inherited and 'catalog' in inherited:
         return {**refresh_builtin_snapshot(engine, directory, owner, inherited), 'purpose': purpose_for(purpose_hint or prompt)}
     primary = select_skill(engine, directory, owner, selection, inherited)
@@ -112,7 +130,8 @@ def snapshot_for(engine, directory: Path, owner, prompt: str, selection=None, in
     if allow_auto:
         with Session(engine) as session:
             rows = session.scalars(select(SkillPackage).where(SkillPackage.current_version_id.is_not(None),
-                (SkillPackage.source == 'builtin') | SkillPackage.owner_id.is_(None) | (SkillPackage.owner_id == owner)))
+                (SkillPackage.source == 'builtin') | SkillPackage.owner_id.is_(None) | (SkillPackage.owner_id == owner),
+                SkillPackage.name.not_in(NAMES)))
             choices = [{'skill_id': row.id, 'version_id': row.current_version_id} for row in rows]
         catalog = [select_skill(engine, directory, owner, item) for item in choices]
     catalog = list({item['skill_id']: item for item in [*catalog, *pinned]}.values())
@@ -152,6 +171,9 @@ def run_snapshot(engine, directory, run, prompt=None, source_job_id=None):
         source = session.get(ImageJob, source_job_id or run.source_job_id) if source_job_id or run.source_job_id else None
         if source:
             previous = json.loads(source.execution_profile or '{}').get('skill_workflow', {})
+    if previous.get('workflow_selection'):
+        return snapshot_for(engine, directory, run.owner_id, prompt or run.goal,
+                            selection=previous['workflow_selection'], purpose_hint=previous.get('purpose', ''))
     hint = run.instruction
     if purpose_for(hint) == 'general':
         hint = previous.get('purpose') or purpose_for(run.goal)
@@ -185,3 +207,38 @@ def skill_context(directory: Path, snapshot: dict) -> tuple[str, list[dict]]:
     if len(text) > 80000:
         raise HTTPException(422, '本次技能规范过长，请精简技能文件后再制作。')
     return text, sources
+
+
+def ecom_template_context(directory: Path, snapshot: dict, stage: str, document=None):
+    """Supply real versioned templates, rather than asking the model to invent styles."""
+    from app.image_workflows import ecom_series, single_image, definitions
+    selection = snapshot.get('workflow_selection')
+    if not (ecom_series(selection) or single_image(selection)):
+        return [], []
+    all_ids = [item['id'] for item in definitions()[1]['templates']]
+    selected = selection['options']['template']
+    reselect = any((shot.get('ecom_template') or {}).get('source') == 'auto'
+        and (shot.get('ecom_template') or {}).get('needs_design') for shot in (document or {}).get('shots', []))
+    ids = all_ids if stage == 'brief' and (selected == 'auto' or reselect) else ([selected] if selected != 'auto' else [])
+    ids = list(dict.fromkeys([*ids, *((shot.get('ecom_template') or {}).get('template') for shot in (document or {}).get('shots', []))]))
+    skill = snapshot['primary']
+    root = version_root(directory, skill['skill_id'], skill['version_id']) / 'raw'
+    library, sources = [], []
+    for identifier in ids:
+        if not identifier:
+            continue
+        if identifier not in all_ids:
+            raise HTTPException(422, '逐张 ecom 模板不存在。')
+        path = f'references/templates/{identifier}.json'
+        try:
+            resource = read_text(root, path, 0, 80000)
+            if resource['truncated']:
+                raise ValueError('Template too long')
+            raw = json.loads(resource['content'])
+        except (ImportRejected, OSError, ValueError):
+            raise HTTPException(422, 'ecom 模板资源缺失或无效，请恢复技能资源后重试。') from None
+        library.append({'template': identifier, **{key: value for key, value in raw.items() if key not in ('id', 'examples')}})
+        import hashlib
+        sources.append({'skill_id': skill['skill_id'], 'version_id': skill['version_id'], 'path': path,
+            'method': 'template_context', 'sha256': hashlib.sha256(resource['content'].encode()).hexdigest()})
+    return library, sources

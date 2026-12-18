@@ -50,8 +50,10 @@ def build_batch_trash_router(store):
                 if expanded == targets: break
                 targets = expanded
             rows = [j for j in jobs if j.id in targets and not j.deleted_at]
-            if any(j.status in ('queued', 'running', 'paused', 'unknown') for j in rows):
-                raise HTTPException(409, '所选版本含正在执行或结果待确认的图片，请核对结果后删除。')
+            # Unknown records are historical uncertain results, not active work.
+            # Soft deletion preserves their status and billing evidence for undo.
+            if any(j.status in ('queued', 'running', 'paused') for j in rows):
+                raise HTTPException(409, '所选版本含排队中、正在执行或已暂停的图片，请先结束任务后删除。')
             stamp = now()
             for job in rows: job.deleted_at = stamp
             for batch in selected: batch['deleted_at'] = stamp

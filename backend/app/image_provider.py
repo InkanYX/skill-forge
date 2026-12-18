@@ -26,9 +26,9 @@ class GenerationError(Exception):
         self.diagnostic = diagnostic or {}
 
 
-def normalize_image(content: bytes) -> bytes:
-    if not content or len(content) > MAX_IMAGE:
-        raise GenerationError("图片为空或超过 20 MB。")
+def normalize_image(content: bytes, *, max_bytes: int = MAX_IMAGE) -> bytes:
+    if not content or len(content) > max_bytes:
+        raise GenerationError(f"图片为空或超过 {max_bytes // (1024 * 1024)} MB。")
     try:
         with warnings.catch_warnings():
             warnings.simplefilter("error", Image.DecompressionBombWarning)
@@ -40,8 +40,8 @@ def normalize_image(content: bytes) -> bytes:
                 output = io.BytesIO()
                 image.save(output, format="PNG")
                 value = output.getvalue()
-                if len(value) > MAX_IMAGE:
-                    raise GenerationError("图片转换后超过 20 MB，请先缩小图片。")
+                if len(value) > max_bytes:
+                    raise GenerationError(f"图片转换后超过 {max_bytes // (1024 * 1024)} MB，请先缩小图片。")
                 return value
     except (UnidentifiedImageError, OSError, Image.DecompressionBombError, Image.DecompressionBombWarning, ValueError):
         raise GenerationError("无法读取图片，请使用有效的 PNG、JPEG 或 WebP。") from None

@@ -1,0 +1,7 @@
+{
+  "repository": "https://github.com/liangdabiao/amazon-sorftime-research-MCP-skill",
+  "commit": "9c1ab9b6260174e86dbfd608261ba2bac4d68d2c",
+  "imported_at": "2026-12-17",
+  "packages": ["sellersprite-amazon-research", "xiyou-insight"],
+  "scope": "Unmodified Markdown instructions only. No upstream scripts, credentials or MCP configurations are executed or imported. Website research uses server-managed credentials and audited read-only MCP calls."
+}

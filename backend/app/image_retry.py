@@ -123,7 +123,7 @@ def retry_job(engine, directory, configs, source_id, request_id, owner, provider
         target_dir.mkdir(parents=True, exist_ok=True)
         for name, content in references:
             (target_dir / name).write_bytes(content)
-        for name in ('skill-workflow.json', 'skill-read-log.json', 'skill-context.md', 'revision-analysis.json', 'material-read-log.json', 'prompt.txt'):
+        for name in ('skill-workflow.json', 'skill-read-log.json', 'skill-context.md', 'revision-analysis.json', 'revision-assets.json', 'material-read-log.json', 'prompt.txt'):
             path = source_dir / name
             if path.is_file():
                 if name.endswith('.json') and reused:

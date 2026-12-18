@@ -95,6 +95,9 @@ def process_standard_one(store, executor=execute_cli, preparer=None, reviewer=No
                 from app.image_revision import prepare_revision
                 prompt = prepare_revision(store, owner, profile, directory, requirements, reference)
                 profile['revision_prepared'] = True
+                if profile.get('revision_assets'):
+                    reference = [(directory / ('reference.png' if i == 1 else f'reference-{i}.png')).read_bytes()
+                        for i in range(1, len(profile['reference_manifest']) + 1)]
             else:
                 prompt = (preparer or prepare)(store, owner, profile, directory, requirements, reference)
             profile.pop('skill_refresh_required', None)
@@ -110,7 +113,11 @@ def process_standard_one(store, executor=execute_cli, preparer=None, reviewer=No
                     execution_profile=json.dumps(profile, ensure_ascii=False),
                     message='正在按已确认的最终提示词调用图片接口', updated_at=now()))
         phase = 'image'
-        if run_id:
+        local_composite = profile.get('revision_image_mode') == 'composite'
+        if local_composite:
+            with Session(store.engine) as session, session.begin():
+                session.execute(update(ImageJob).where(ImageJob.id == identifier).values(message='正在将选定原图按布局合成，保留原素材'))
+        if run_id and not local_composite:
             with Session(store.engine) as session, session.begin():
                 active = session.get(AgentRun, run_id, with_for_update=True)
                 if active is None or active.status == 'cancelled':
@@ -120,14 +127,19 @@ def process_standard_one(store, executor=execute_cli, preparer=None, reviewer=No
                 active.image_calls += 1
         attempts = []
         for attempt in range(3):
-            reserve_attempt(store.engine, owner, 'image', identifier)
+            if not local_composite:
+                reserve_attempt(store.engine, owner, 'image', identifier)
             try:
-                result = executor(directory, profile, key, prompt, reference)
-                attempts.append({'attempt': attempt + 1, 'status': 'succeeded', 'at': now()})
+                if local_composite:
+                    from app.revision_assets import compose_assets
+                    result = compose_assets(directory, profile, prompt, reference)
+                else:
+                    result = executor(directory, profile, key, prompt, reference)
+                attempts.append({'attempt': attempt + 1, 'status': 'succeeded', 'at': now(), 'image_api_called': not local_composite})
                 break
             except GenerationError as error:
                 code = error.diagnostic.get('http_status')
-                retryable = not error.uncertain and code not in (401, 403)
+                retryable = not local_composite and not error.uncertain and code not in (401, 403)
                 # A saved output may already be paid for; never place another order.
                 output_exists = any((directory / ('result.' + suffix)).exists() for suffix in ('png', 'jpg', 'webp'))
                 if output_exists: error.uncertain = True
@@ -156,13 +168,21 @@ def process_standard_one(store, executor=execute_cli, preparer=None, reviewer=No
             # A failed review never erases an image that has already been paid for.
             result['skill_workflow'] = profile.get('skill_workflow', {})
             try:
-                from app.visual_quality import product_review_reference
-                review_reference = (reference[0] if isinstance(reference, list) else reference) if profile.get('revision_context') else product_review_reference(reference, profile.get('reference_manifest', []))
+                from app.visual_quality import product_review_references
+                review_references = product_review_references(reference, profile.get('reference_manifest', []))
+                identity = identity_reference(store, profile, review_references[0] if review_references else None)
+                if identity and identity not in review_references:
+                    review_references.insert(0, identity)
+                review_reference = review_references if len(review_references) > 1 else review_references[0] if review_references else None
+                evidence_manifest = [item for item in profile.get('reference_manifest', []) if item.get('role') not in ('style', '风格参考', '排版参考')]
+                if identity and identity not in product_review_references(reference, profile.get('reference_manifest', [])):
+                    evidence_manifest.insert(0, {'role':'product', 'usage':'Original product identity reference'})
+                review_profile = {**profile, 'review_reference_manifest': evidence_manifest}
                 checked = (reviewer or review)(store, owner, directory,
                     profile.get('revision_context', {}).get('user_instruction', requirements), prompt,
-                    review_reference if profile.get('revision_context') else identity_reference(store, profile, review_reference),
-                    **({'profile': profile} if profile.get('review_model') or reviewer is None else {}))
-                if isinstance(reference, list): checked['compared_reference_count'] = 1
+                    review_reference,
+                    **({'profile': review_profile} if profile.get('review_model') or reviewer is None else {}))
+                checked['compared_reference_count'] = len(review_references) if checked.get('compared_reference') else 0
             except Exception:
                 checked = {'status': 'uncertain', 'summary': '质检执行中断，待人工审核。', 'checks': [],
                            'method': 'vision', 'compared_reference': False}
@@ -206,7 +226,7 @@ def process_standard_one(store, executor=execute_cli, preparer=None, reviewer=No
             result['revision_analysis'] = json.loads(revision_record.read_text(encoding='utf-8'))
         except (OSError, ValueError):
             pass
-    if phase == 'image' and status in ('succeeded', 'failed', 'unknown'):
+    if phase == 'image' and profile.get('revision_image_mode') != 'composite' and status in ('succeeded', 'failed', 'unknown'):
         from app.model_capabilities import evidence, save_evidence
         save_evidence(store, owner, 'edit' if mode == 'edit' else 'generate', profile.get('model', ''),
                       evidence(profile.get('model', ''), status == 'succeeded', diagnostic, message), profile['revision'])

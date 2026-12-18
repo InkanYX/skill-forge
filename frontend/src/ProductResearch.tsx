@@ -13,8 +13,9 @@ export function AnalysisProgress({project,disabled,onResume}:{project:Project;di
   const phases=[['materials','提炼资料卖点'],['research','获取市场资料'],['reviews','分批分析评论'],['ranking','汇总展示优先级']] as const;
   const position=pipeline.phase==='completed'||pipeline.phase==='saving'?4:phases.findIndex(([key])=>key===pipeline.phase);
   const completed=pipeline.status==='completed';
+  const partial=completed&&project.market_research?.status==='partial';
   return <section className="analysis-pipeline" aria-label="产品分析进度" aria-live="polite">
-    <header><strong>{completed?'产品与市场分析已完成':pipeline.status==='failed'?'分析暂未完成，已保存进度':'正在分阶段分析产品'}</strong><span>{pipeline.completed_batches} / {pipeline.total_batches} 批评论</span></header>
+    <header><strong>{partial?'当前样本分析已完成，部分来源待补齐':completed?'产品与市场分析已完成':pipeline.status==='failed'?'分析暂未完成，已保存进度':'正在分阶段分析产品'}</strong><span>{pipeline.completed_batches} / {pipeline.total_batches} 批评论</span></header>
     <ol>{phases.map(([key,label],index)=><li key={key} className={index<position||completed?'is-done':index===position?'is-current':''}><span>{index<position||completed?'✓':index+1}</span>{label}</li>)}</ol>
     {!completed&&<p>{pipeline.phase==='materials'?'先读取产品原件，保存真实卖点，再分析市场评论。':'资料卖点已保存；已完成评论批次会保留，后续失败可继续，无需从头分析。'}</p>}
     {!project.busy&&pipeline.can_resume&&<div className="guided-actions"><button type="button" className="button-secondary" disabled={disabled} onClick={onResume}>继续未完成分析</button><small>沿用原分析要求和已完成结果；若修改了资料、技能、模型或卖点，请开始新一轮分析。</small></div>}
@@ -32,7 +33,7 @@ export function SellingPointMetrics({point}:{point:RankedSellingPoint}){
   </div>;
 }
 
-export function ProductResearch({project,locked,onSave,onDirty,refresh,onRefresh}:{project:Project;locked:boolean;onSave:(settings:ResearchSettings)=>Promise<unknown>;onDirty:(dirty:boolean)=>void;refresh:boolean;onRefresh:(value:boolean)=>void}){
+export function ProductResearch({project,locked,onSave,onDirty,refresh,onRefresh,onRetry,retryDisabled=false}:{project:Project;locked:boolean;onSave:(settings:ResearchSettings)=>Promise<unknown>;onDirty:(dirty:boolean)=>void;refresh:boolean;onRefresh:(value:boolean)=>void;onRetry?:()=>void;retryDisabled?:boolean}){
   const saved=project.research_settings||defaults;
   const [enabled,setEnabled]=useState(saved.enabled);const [market,setMarket]=useState(saved.marketplace);
   const [own,setOwn]=useState(saved.own_asin);const [competitors,setCompetitors]=useState(saved.competitor_asins.join('\n'));
@@ -62,6 +63,7 @@ export function ProductResearch({project,locked,onSave,onDirty,refresh,onRefresh
     {validation&&<p className="feedback feedback-warning" role="alert">{validation}</p>}
     <div className="guided-actions"><button type="button" className="button-secondary" disabled={!dirty||!!validation} onClick={()=>void onSave(settings)}>保存调研设置</button><small>{dirty?'设置有修改，保存后再提交产品分析。':'设置已保存 · 相同范围优先复用已获取资料'}</small></div></fieldset>
     {report&&<div className="research-snapshot-strip"><div><strong>{report.status==='ready'?'调研资料已就绪':'调研资料部分完成'}</strong><span>{report.settings.marketplace} · {report.review_count} 条去重评论 · {formatTaskTime(report.created_at)}</span></div><span>{report.cache_hit?'最近一次分析复用了缓存':'已保存调研快照'}</span></div>}
+    {enabled&&report?.status==='partial'&&onRetry&&<div className="research-retry"><div><strong>{report.reviews_pending?'部分评论仍在服务商采集中':'部分调研来源尚未完成'}</strong><p>{report.review_count>0?`已有 ${report.review_count} 条去重评论可用于阶段性分析；当前排序仅代表已有样本，补齐后可更新。`:'暂未获取有效评论，产品资料卖点已保留，稍后继续获取。'} 已成功获取的来源会保留，不重新读取产品附件。</p></div><button type="button" className="button-secondary" disabled={locked||dirty||retryDisabled||report.retryable===false} onClick={onRetry}>继续获取评论</button>{report.retryable===false&&<small>暂无可直接重试的查询。结果待确认需先核对服务商状态；达到重试上限可核对原因后显式刷新。</small>}</div>}
     {enabled&&report&&<label className="research-refresh"><input type="checkbox" checked={refresh} disabled={locked||dirty} onChange={event=>onRefresh(event.target.checked)}/><span>下次分析刷新调研资料，重新调用并消耗额度。若此前结果待确认，请先向服务商核对，刷新可能重复计费。</span></label>}
     {report?.connection_error&&<p className="feedback feedback-warning" role="alert">{report.connection_error.message} {report.connection_error.elapsed_seconds!=null&&`耗时 ${report.connection_error.elapsed_seconds} 秒。`}{report.connection_error.business_query_started?'已开始业务查询，请查看各项来源记录。':'本轮尚未开始商品或评论查询；修复连接后直接重新分析，无需勾选刷新。'}</p>}
     {progress&&<div className="research-progress" role="status"><span className="upload-spinner"/><span>市场调研 {progress.completed} / {progress.total} · {progress.current||'资料已收集，正在分析卖点'}</span><progress value={progress.completed} max={progress.total} aria-label="市场调研进度"/></div>}
@@ -72,7 +74,7 @@ export function ResearchEvidence({report}:{report:ResearchReport}){
   return <details className="research-evidence"><summary>调研来源与样本 · {report.review_count} 条评论 · {report.settings.marketplace}</summary>
     <p>采集于 {formatTaskTime(report.created_at)}；该快照随本版分析保留，后续刷新不会改写本版依据。</p>
     {Array.from(new Set(report.warnings)).map(warning=><p className="research-warning" key={warning}>{warning}</p>)}
-    <div className="research-source-list">{report.sources.map(source=><details key={source.id}><summary>{String(source.arguments.asin||'批量商品信息')} · {source.tool==='asin.detail'?'商品资料':source.tool==='asin.content.list'?'五点描述':source.id.endsWith('critical')?'差评与使用痛点':'好评与认可点'} · {source.status==='succeeded'?'已获取':source.status==='unknown'?'结果待确认':'未完成'}</summary>{source.error&&<p>{source.error}</p>}{source.data!=null&&<details><summary>原始来源记录</summary><pre>{JSON.stringify(source.data,null,2)}</pre></details>}</details>)}</div>
+    <div className="research-source-list">{report.sources.map(source=><details key={source.id}><summary>{String(source.arguments.asin||'批量商品信息')} · {source.tool==='asin.detail'?'商品资料':source.tool==='asin.content.list'?'五点描述':source.id.endsWith('critical')?'差评与使用痛点':'好评与认可点'} · {source.status==='succeeded'?'已获取':source.status==='pending'?'采集中':source.status==='unknown'?'结果待确认':'未完成'}</summary>{source.error&&<p>{source.error}</p>}{!!source.diagnostic?.error_type&&<small>错误类型：{String(source.diagnostic?.error_type)}</small>}{source.data!=null&&<details><summary>原始来源记录</summary><pre>{JSON.stringify(source.data,null,2)}</pre></details>}</details>)}</div>
     <details><summary>浏览全部有效评论</summary>{report.reviews.map(review=><article className="research-review" key={review.id}><small>{review.role==='own'?'自家商品':'竞品'} · {review.asin} · {review.star??'未知'} 星 · {review.date||'日期未提供'}{review.variant?' · '+review.variant:''}</small><strong>{review.title}</strong><p>{review.text}</p><small>引用 ID：{review.id}</small></article>)}</details>
   </details>;
 }

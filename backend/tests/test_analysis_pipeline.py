@@ -27,7 +27,7 @@ def pipeline(project_setup, monkeypatch):
         'reviews': [{'id': str(i), 'title': '', 'text': 'Good shade', 'role': 'competitor', 'asin': 'B000000001'} for i in range(7)],
         'review_count': 7, 'cache_hit': False}
     calls = {'base': 0, 'research': 0, 'batches': [], 'ranking': 0}
-    controls = {'fail_batch': None, 'fail_ranking': False, 'bad_quote': False, 'fail_base': False}
+    controls = {'fail_batch': None, 'fail_ranking': False, 'bad_quote': False, 'fail_base': False, 'report': report}
     def base_planner(store, execution_id, project_id, payload, stage):
         calls['base'] += 1
         assert payload['analysis_phase'] == 'materials' and 'market_research' not in payload
@@ -37,7 +37,7 @@ def pipeline(project_setup, monkeypatch):
                 product_evidence='用户说明有篷布', uses_product_description=True).model_dump()]}, {'materials': [], 'used_skills': []}
     def research(*args, **kwargs):
         calls['research'] += 1
-        return copy.deepcopy(report)
+        return copy.deepcopy(controls['report'])
     def model(store, payload, instructions, body, schema):
         if schema is ReviewBatch:
             ids = [review['id'] for review in body['reviews']]
@@ -180,3 +180,60 @@ def test_batch_cannot_silently_omit_unmatched_reviews(pipeline, monkeypatch):
     monkeypatch.setattr('app.analysis_pipeline.request_json', lambda *args: {'content': '{"assessments": []}'})
     with pytest.raises(ValueError, match='未完成全部评论'):
         assess_batch(store, {}, {'ranked_selling_points': []}, [{'id': 'a', 'text': 'no match', 'title': ''}])
+
+
+def partial_report(controls):
+    report = controls['report']
+    report.update(status='partial', reviews_pending=True, retryable=True)
+    report['sources'] = [{'id': 'other:critical', 'tool': 'asin.review.list',
+        'arguments': {'asin': 'B000000002'}, 'status': 'pending'}]
+    return report
+
+
+def test_partial_reviews_finish_and_can_be_confirmed_then_supplemented(pipeline):
+    client, _, _, url, calls, controls, run = pipeline
+    report = partial_report(controls)
+    _, completed = run()
+    assert completed['executions'][-1]['status'] == 'succeeded'
+    content = completed['documents']['analysis']['content']
+    assert content['ranked_selling_points'][0]['review_metrics']['groups']['all']['mentions'] == 7
+    assert '阶段性分析' in content['market_summary']
+    assert '7 条' in content['market_summary'] and 'B000000002' in content['market_summary']
+    assert content['research_snapshot']['status'] == 'partial'
+    confirmed = client.post(url + '/documents/analysis/confirm', json={'revision': completed['revision']})
+    assert confirmed.status_code == 200, confirmed.text
+    report.update(status='ready', reviews_pending=False, sources=[])
+    report['reviews'].append({**report['reviews'][0], 'id': '7'})
+    report['review_count'] = 8
+    response, updated = run(retry_research=True)
+    assert response.status_code == 202, response.text
+    assert updated['executions'][-1]['status'] == 'succeeded'
+    content = updated['documents']['analysis']['content']
+    assert content['ranked_selling_points'][0]['review_metrics']['groups']['all']['mentions'] == 8
+    assert content['research_snapshot']['status'] == 'ready'
+    assert not content['market_summary'].startswith('【阶段性分析】')
+    assert calls['base'] == 1 and calls['research'] == 2
+
+
+def test_partial_empty_reviews_preserve_base_without_inventing_analysis(pipeline):
+    _, _, _, _, calls, controls, run = pipeline
+    report = partial_report(controls)
+    report.update(reviews=[], review_count=0)
+    _, failed = run()
+    assert failed['executions'][-1]['status'] == 'failed'
+    assert failed['documents']['analysis']['content']['facts']
+    assert failed['analysis_pipeline']['can_resume']
+    assert calls['batches'] == [] and calls['ranking'] == 0
+
+
+def test_partial_ranking_resume_reuses_unchanged_completed_batches(pipeline):
+    _, _, _, _, calls, controls, run = pipeline
+    partial_report(controls)
+    controls['fail_ranking'] = True
+    _, failed = run()
+    assert failed['analysis_pipeline']['completed_batches'] == 2
+    controls['fail_ranking'] = False
+    _, completed = run(resume=True)
+    assert completed['executions'][-1]['status'] == 'succeeded'
+    assert calls['batches'] == [[str(i) for i in range(6)], ['6']]
+    assert calls['research'] == 2 and calls['base'] == 1

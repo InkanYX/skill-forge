@@ -25,6 +25,8 @@ from app.admin_policy import visible_content
 
 STORAGE = WeakKeyDictionary()
 SETTINGS = ('goal','style','visual_style','image_count','market','language','audience','selected_selling_points','sku','learning')
+MAX_SHARE_BYTES = 2 * 1024 * 1024 * 1024
+SHARE_LIST_LIMIT = 1000
 
 
 def clean(value):
@@ -82,7 +84,7 @@ def publish(session, storage, share, project):
         nonlocal total
         if not source.is_file(): raise HTTPException(409,'项目源文件缺失，共享版本未更新。')
         total+=source.stat().st_size
-        if total>500*1024*1024: raise HTTPException(413,'共享项目超过500MB，请拆分后再共享。')
+        if total>MAX_SHARE_BYTES: raise HTTPException(413,'共享项目超过2GB，请删除不需要的旧版本后再共享。')
         target=destination/key;target.parent.mkdir(parents=True,exist_ok=True);shutil.copyfile(source,target)
         files[key]={'sha256':hashlib.sha256(target.read_bytes()).hexdigest(),'size':target.stat().st_size}
     try:
@@ -129,6 +131,49 @@ def publish(session, storage, share, project):
         shutil.rmtree(destination);raise
 
 
+def sync_deleted_snapshot(session, share, project):
+    """Withdraw deleted versions even when a replacement bundle cannot publish.
+
+    Retain physical snapshot files for recovery; removing their manifest entries
+    closes the shared file, download and copy routes in the same transaction.
+    Do not mark the full snapshot current: unpublished new work still needs publish.
+    """
+    snapshot=json.loads(share.content)
+    if not share.version or not snapshot.get('bundle'): return
+    removed={job.id for job in project_images_with_edits(session,project) if job.deleted_at}
+    removed_batches={batch['execution_id'] for batch in json.loads(project.content).get('batches',[])
+                     if batch.get('deleted_at')}
+    if not (removed & {image['id'] for image in snapshot.get('images',[])}) and not any(
+            batch.get('execution_id') in removed_batches for batch in snapshot.get('batches',[])):
+        return
+    snapshot['images']=[image for image in snapshot.get('images',[]) if image['id'] not in removed]
+    batches=[]
+    for original in snapshot.get('batches',[]):
+        if original.get('execution_id') in removed_batches: continue
+        batch=dict(original)
+        for field in ('job_ids','original_job_ids'):
+            if field in batch: batch[field]=[identifier for identifier in batch[field] if identifier not in removed]
+        if 'retry_history' in batch:
+            batch['retry_history']={key:[identifier for identifier in values if identifier not in removed]
+                                    for key,values in batch['retry_history'].items()}
+        batches.append(batch)
+    snapshot['batches']=batches
+    visible={image['id'] for image in snapshot['images']}
+    resolved=final_project_set(session,project,json.loads(project.content))
+    snapshot['final_job_ids']=[identifier for identifier in resolved if identifier in visible] or [
+        identifier for identifier in snapshot.get('final_job_ids',[]) if identifier in visible]
+    snapshot['feedback']=[note for note in snapshot.get('feedback',[]) if note.get('job_id') not in removed]
+    snapshot['files']={key:value for key,value in snapshot.get('files',{}).items()
+                       if not (key.startswith('images/') and key.split('/')[1] in removed)}
+    snapshot['deletions_synced_at']=now()
+    # A pruned snapshot is no longer the original complete publication. Invalidate
+    # its fingerprint so undo cannot accidentally match that old publication.
+    snapshot.pop('completion_signature',None)
+    share.content=json.dumps(snapshot,ensure_ascii=False)
+    share.version+=1
+    share.updated_at=now()
+
+
 def ensure_default_shares(session, identifiers, refresh_completed=False):
     storage=STORAGE.get(session.get_bind())
     expanded=set(identifiers)
@@ -145,13 +190,15 @@ def ensure_default_shares(session, identifiers, refresh_completed=False):
             share=TeamProjectShare(id=str(uuid4()),project_id=project.id,owner_id=project.owner_id,title=project.title,
                 kind=project.kind,visibility='team',version=0,source_revision=0,content='{}',created_at=now(),updated_at=now())
             session.add(share)
+        if refresh_completed and share.visibility!='deleted': sync_deleted_snapshot(session,share,project)
         changed=share.version==0 or refresh_completed and json.loads(share.content).get('completion_signature')!=completion_signature(session,project)
         if storage and share.visibility=='team' and changed and ready(session,project,json.loads(project.content)):
             try: publish(session,storage,share,project)
-            except (HTTPException,OSError):
+            except (HTTPException,OSError) as error:
                 # A sharing problem must never turn a successfully paid image into a failed job.
                 content=json.loads(share.content)
-                content['publish_error']='自动共享尚未完成，请在团队共享页更新版本。'
+                reason=str(error.detail) if isinstance(error,HTTPException) else '共享文件暂时无法保存，请稍后重试。'
+                content['publish_error']='自动共享未完成：'+reason
                 share.content=json.dumps(content,ensure_ascii=False)
 
 
@@ -221,8 +268,34 @@ def build_team_router(store):
             if q.strip(): query=query.where(TeamProjectShare.title.icontains(q.strip(),autoescape=True))
             if author: query=query.where(TeamProjectShare.owner_id==author)
             if kind: query=query.where(TeamProjectShare.kind==kind)
-            rows=list(session.scalars(query.order_by(TeamProjectShare.updated_at.desc()).limit(200)))
+            rows=list(session.scalars(query.order_by(TeamProjectShare.updated_at.desc()).limit(SHARE_LIST_LIMIT)))
             return {'items':[share_view(session,r,request.state.image_owner) for r in rows]}
+
+    @router.get('/directory')
+    def directory(request:Request,mine:bool=False):
+        require_db()
+        owner=request.state.image_owner
+        with Session(store.engine) as session:
+            query=select(TeamProjectShare).where(
+                TeamProjectShare.owner_id==owner if mine else TeamProjectShare.visibility=='team',
+                TeamProjectShare.visibility!='deleted', visible_content('project',TeamProjectShare.id))
+            rows=list(session.scalars(query.order_by(TeamProjectShare.updated_at.desc())))
+            # Only expose relations to products already visible through sharing.
+            product_ids={r.project_id for r in rows if r.kind=='product'}
+            # Read only the two relation columns for already-authorized shares.
+            # Full personal project entities/content remain isolated by the ORM.
+            table=CreationProject.__table__
+            sources=dict(session.execute(select(table.c.id,table.c.source_product_id).where(
+                table.c.id.in_([r.project_id for r in rows]),table.c.deleted_at.is_(None))).all())
+            items=[]
+            for row in rows:
+                source=sources.get(row.project_id)
+                items.append(share_view(session,row,owner) | {
+                    'source_product_id':source if source in product_ids else None})
+            users=list(session.scalars(select(UserAccount).where(
+                UserAccount.id==owner if mine else (UserAccount.is_active.is_(True) | UserAccount.id.in_([r.owner_id for r in rows])))
+                .order_by(UserAccount.display_name,UserAccount.id)))
+            return {'items':items,'accounts':[{'id':u.id,'name':u.display_name or u.username} for u in users]}
 
     @router.get('/{identifier}')
     def detail(identifier:UUID,request:Request):

@@ -186,12 +186,95 @@ def test_analysis_missing_materials_has_bounded_continuations_and_keeps_drafts(p
     with Session(engine) as session:
         execution = session.get(CreationExecution, identifier)
         assert execution.status == 'failed'
-        assert '补读两轮后仍未读齐' in execution.error
+        assert '产品资料补读未完成' in execution.error
         assert '已读 0/1 份' in execution.error
+        assert '逐张设计' not in execution.error
+        assert '未读资料清单' not in execution.error
     assert len(calls) == 3
     run_dir = directory / 'creation-projects' / project['id'] / 'executions' / identifier
     assert len(list(run_dir.glob('planning-draft-*.json'))) == 3
     assert client.get(url).json()['documents']['analysis'] is None
+
+
+def test_analysis_reads_50_images_in_batches_without_32_image_ceiling(project_setup, monkeypatch):
+    client, store, engine, directory, project = project_setup
+    for index in range(50):
+        project = upload(client, project, filename=f'product-{index}.png')
+    materials = project['materials']
+    calls = []
+    result = {'facts': '全部50份图片对照后的产品事实', 'selling_points': '遮阳空间', 'questions': ''}
+    def chat(base_url, key, model, messages, tools, **kwargs):
+        calls.append(messages)
+        assert kwargs['timeout'] == 600
+        batch_index = (len(calls) - 1) // 2
+        if len(calls) % 2:
+            batch = materials[batch_index * 8:(batch_index + 1) * 8]
+            return {'tool_calls': [{'id': f'view-{item["id"]}', 'type': 'function', 'function': {
+                'name': 'view_material', 'arguments': json.dumps({'material_id': item['id']})}} for item in batch]}
+        return {'content': json.dumps(result, ensure_ascii=False)}
+    monkeypatch.setattr('app.agent_runtime._chat', chat)
+    identifier = str(uuid4())
+    url = f'/api/creation-projects/{project["id"]}'
+    assert client.post(url + '/stages/analysis', json={'revision': project['revision'], 'request_id': identifier}).status_code == 202
+    with Session(engine) as session, session.begin():
+        execution = session.get(CreationExecution, identifier)
+        payload = json.loads(execution.input)
+        payload['skill_snapshot']['pinned'] = [payload['skill_snapshot']['primary']['skill_id']]
+        execution.input = json.dumps(payload)
+    assert process_creation_one(store)
+    with Session(engine) as session:
+        execution = session.get(CreationExecution, identifier)
+        assert execution.status == 'succeeded', execution.error
+        trace = json.loads(execution.output)['trace']
+        assert trace['material_continuations'] == 6
+        assert len({row['material_id'] for row in trace['materials']}) == 50
+    coverage = json.loads((directory / 'creation-projects' / project['id'] / 'executions' / identifier / 'material-coverage.json').read_text(encoding='utf-8'))
+    assert coverage['read'] == coverage['total'] == 50 and not coverage['missing']
+    assert len(calls) == 14
+
+
+def test_material_image_budget_is_adjustable_but_still_bounded(project_setup):
+    client, store, engine, directory, project = project_setup
+    project = upload(client, project)
+    material = project['materials'][0]
+    reads = [{'material_id': material['id'], 'method': 'image'} for _ in range(32)]
+    view = material_tools(directory, project['id'], project['materials'], reads, max_image_reads=33)[1]
+    command = view.invoke({'type': 'tool_call', 'id': 'view-next', 'name': 'view_material', 'args': {'material_id': material['id']}})
+    assert len(reads) == 33 and len(command.update['messages']) == 2
+    command = view.invoke({'type': 'tool_call', 'id': 'view-over-limit', 'name': 'view_material', 'args': {'material_id': material['id']}})
+    assert len(reads) == 33
+    assert '33 次上限' in command.update['messages'][0].content
+
+
+@pytest.mark.parametrize('view_scan', [True, False])
+def test_empty_pdf_text_requires_actual_page_view(project_setup, monkeypatch, view_scan):
+    client, store, engine, directory, project = project_setup
+    raw = b'%PDF-1.4\n1 0 obj<</Type/Catalog/Pages 2 0 R>>endobj\n2 0 obj<</Type/Pages/Kids[3 0 R]/Count 1>>endobj\n3 0 obj<</Type/Page/Parent 2 0 R/MediaBox[0 0 300 200]/Resources<<>>>>endobj\ntrailer<</Root 1 0 R>>\n%%EOF'
+    project = upload(client, project, raw, '扫描说明书.pdf', '说明书')
+    material = project['materials'][0]
+    calls=[]
+    def chat(base_url,key,model,messages,tools,**kwargs):
+        calls.append(messages)
+        if len(calls)==1 or view_scan and len(calls)==3:
+            name='read_material' if len(calls)==1 else 'view_material'
+            return {'tool_calls':[{'id':f'read-{len(calls)}','type':'function','function':{
+                'name':name,'arguments':json.dumps({'material_id':material['id']})}}]}
+        return {'content':json.dumps({'facts':'产品资料事实','selling_points':'遮阳','questions':''})}
+    monkeypatch.setattr('app.agent_runtime._chat',chat)
+    identifier=str(uuid4())
+    url=f'/api/creation-projects/{project["id"]}'
+    assert client.post(url+'/stages/analysis',json={'revision':project['revision'],'request_id':identifier}).status_code==202
+    with Session(engine) as session, session.begin():
+        execution=session.get(CreationExecution,identifier)
+        payload=json.loads(execution.input)
+        payload['skill_snapshot']['pinned']=[payload['skill_snapshot']['primary']['skill_id']]
+        execution.input=json.dumps(payload)
+    assert process_creation_one(store)
+    with Session(engine) as session:
+        execution=session.get(CreationExecution,identifier)
+        assert execution.status==('succeeded' if view_scan else 'failed'),execution.error
+        if not view_scan:assert '已读 0/1 份' in execution.error
+    assert len(calls)==4
 
 
 def test_analysis_provider_failure_does_not_trigger_coverage_retries(project_setup, monkeypatch):
@@ -247,6 +330,12 @@ def test_prompt_matching_references_and_stale_revisions_are_rejected(project_set
 def test_generation_uses_confirmed_prompt_multireferences_and_no_planner(project_setup, monkeypatch):
     client, store, engine, directory, _ = project_setup
     project = confirmed_project(project_setup)
+    from app.creation_materials import generation_reference
+    prepared = []
+    def prepare_reference(raw):
+        prepared.append(raw)
+        return generation_reference(raw)
+    monkeypatch.setattr('app.creation_materials.generation_reference', prepare_reference)
     request_id = str(uuid4())
     body = {'revision': project['revision'], 'request_id': request_id, 'shot_ids': ['scene', 'detail']}
     url = '/api/creation-projects/' + project['id']
@@ -255,6 +344,7 @@ def test_generation_uses_confirmed_prompt_multireferences_and_no_planner(project
     assert client.post(url + '/generate', json=body).status_code == 202
     saved = client.get(url).json()
     assert len(saved['images']) == 2 and len(saved['batches']) == 1
+    assert len(prepared) == 2  # Shared references are prepared once for the set.
     calls = []
     native = png()
     original = httpx.Client
@@ -272,6 +362,7 @@ def test_generation_uses_confirmed_prompt_multireferences_and_no_planner(project
     assert b'1200x800' in calls[0].content
     assert b'1200x800' not in calls[1].content
     assert b'image-editor' in calls[0].content and b'planner' not in calls[0].content
+    assert b'name="quality"\r\n\r\nhigh' in calls[0].content
     with Session(engine) as session:
         jobs = list(session.scalars(select(ImageJob).where(ImageJob.task_id == project['id']).order_by(ImageJob.task_index)))
         assert [job.prompt for job in jobs] == ['CONFIRMED SCENE EXACT PROMPT', 'CONFIRMED DETAIL EXACT PROMPT']
@@ -291,6 +382,45 @@ def test_material_type_validation_and_removal_preserve_originals(project_setup):
     result = client.delete(url + '?revision=' + str(project['revision']))
     assert result.status_code == 200 and not result.json()['materials']
     assert material_path(directory, project['id'], item['id']).is_file()
+
+
+def test_product_material_upload_accepts_more_than_twenty_mb(project_setup):
+    client, _, _, directory, project = project_setup
+    raw = png() + b'\0' * (21 * 1024 * 1024)
+    project = upload(client, project, raw)
+    item = project['materials'][0]
+    assert item['size'] == len(raw)
+    assert material_path(directory, project['id'], item['id']).read_bytes() == raw
+
+
+def test_product_material_upload_allows_up_to_five_hundred_mb_total(project_setup):
+    from app.database import CreationMaterial
+    from app.creation_projects import MAX_PROJECT_MATERIAL_BYTES
+    assert MAX_PROJECT_MATERIAL_BYTES == 500 * 1024 * 1024
+    client, _, engine, _, project = project_setup
+    project = upload(client, project)
+    with Session(engine) as session, session.begin():
+        session.get(CreationMaterial, project['materials'][0]['id']).size = 300 * 1024 * 1024
+    project = upload(client, project, filename='second.png')
+    with Session(engine) as session, session.begin():
+        session.get(CreationMaterial, project['materials'][0]['id']).size = 500 * 1024 * 1024
+    response = client.post(f"/api/creation-projects/{project['id']}/materials", data={
+        'revision':str(project['revision']), 'material_id':str(uuid4()), 'kind':'产品实拍'},
+        files={'file':('third.png',png(),'image/png')})
+    assert response.status_code == 422 and '500 MB' in response.json()['detail']
+
+
+def test_product_material_upload_rejects_above_two_hundred_mb(project_setup):
+    from app.creation_materials import MAX_MATERIAL_BYTES, inspect_material
+    from fastapi import HTTPException
+    assert MAX_MATERIAL_BYTES == 200 * 1024 * 1024
+    with pytest.raises(HTTPException, match='200 MB'):
+        inspect_material(b'x' * (MAX_MATERIAL_BYTES + 1), 'too-large.pdf')
+    client, _, _, _, project = project_setup
+    response = client.post(f"/api/creation-projects/{project['id']}/materials",
+        content=b'', headers={'content-type': 'multipart/form-data; boundary=test',
+                             'content-length': str(202 * 1024 * 1024)})
+    assert response.status_code == 413 and '200 MB' in response.json()['detail']
 
 
 def test_optional_review_uses_task_planner_and_keeps_confirmed_prompt(project_setup):

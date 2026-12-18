@@ -85,7 +85,7 @@ def prepare(store, owner, profile: dict, directory: Path, prompt: str, reference
     from app.agent_runtime import _chat, _vision, AgentError
     snapshot = profile['skill_workflow']
     from app.task_skill_configuration import POLICY_REVISION, CURRENT_SKILL_RULES
-    if profile.get('skill_refresh_required'):
+    if profile.get('skill_refresh_required') and not snapshot.get('workflow_selection'):
         prompt += '\n\n' + CURRENT_SKILL_RULES
     experiences = profile.get('drawing_experience', {}).get('direct', [])
     if experiences:
@@ -209,7 +209,7 @@ def prepare(store, owner, profile: dict, directory: Path, prompt: str, reference
     return final_prompt
 
 
-def review(store, owner, directory: Path, requirements: str, prompt: str, reference: bytes | None, profile=None) -> dict:
+def review(store, owner, directory: Path, requirements: str, prompt: str, reference: bytes | list[bytes] | None, profile=None) -> dict:
     from app.agent_runtime import _vision, AgentError
     try:
         if profile and profile.get('review_model'):
@@ -224,6 +224,8 @@ def review(store, owner, directory: Path, requirements: str, prompt: str, refere
         return pending
     try:
         image = (directory / 'preview.jpg') if (directory / 'preview.jpg').is_file() else directory / 'result.png'
+        from app.image_workflows import selection_from_snapshot, review_rules
+        workflow = selection_from_snapshot((profile or {}).get('skill_workflow'))
         revision = bool(profile and profile.get('revision_context'))
         require_visual = bool(profile and not revision and profile.get('visual_concept'))
         direction = profile.get('visual_style') if profile and not revision else None
@@ -231,25 +233,44 @@ def review(store, owner, directory: Path, requirements: str, prompt: str, refere
         main_image = bool(profile and not revision and profile.get('shot_role') == 'main-image')
         style_review = ('\n本次确认的视觉规范：' + json.dumps(direction, ensure_ascii=False)
             + ('\n按主图职责检查适用的风格与构图。' if main_image else '\n逐项检查风格、构图、文字密度与可读性；单图不能证明整套构图有变化，标记该项需整套人工检查。')) if direction else ''
-        if main_image:
+        if main_image and not workflow:
             style_review += '\n图型优先：本图是 Listing 商品套图主图，检查产品完整展示、结构保真、场景美感、用途适配、构图与光影；不得要求增加文案或套用附图/A+排版。文字、图标、徽章、水印、边框、人物（含倒影剪影）及第三方品牌应标记返工；用途适配、尺度合理且从属于产品的无品牌车辆、家具和陈设允许存在，不因非售卖道具本身判错，不暗示包含物。原有标识优先机位避开，不伪造品牌。背景对照已确认图需，不把新版默认场景强加给历史白底图或局部编辑。'
         if shot_design:
             style_review += '\n逐项对照本张已确认设计：' + json.dumps(shot_design, ensure_ascii=False) + '\n分别检查构图占比、景别机位、层次、光线、文字位置及风格辨识度；偏离时明确指出，不以提示词中出现风格名当作通过依据。不能从像素确认的项目标记 uncertain。'
+        if profile and profile.get('reference_manifest'):
+            evidence = profile.get('review_reference_manifest', [item for item in profile['reference_manifest'] if item.get('role') not in ('style', '风格参考', '排版参考')])
+            style_review += '\n参考资料角色与用途（按所附产品参考图顺序）：' + json.dumps(evidence, ensure_ascii=False)
+            style_review += '\n逐项对照全部相关原件检查柱数、梁柱连接、屋架、网帘与挂钩等实际可见结构。不得把生成的细节当作原件证据；被遮挡或原件无法证明的结构标uncertain，明显不符标rework，不得仅凭场景美观判通过。'
+        if profile and profile.get('shot_production'):
+            style_review += '\n本张已确认制作卡（结构保护、证据与验收点）：' + json.dumps(profile['shot_production'], ensure_ascii=False)
+        if profile and profile.get('shot_template'):
+            style_review += '\n本张已确认ecom模板与变体（优先于方案默认模板）：' + json.dumps(profile['shot_template'], ensure_ascii=False)
+            style_review += ('\n如包含 reference_coverage，按其 feature 逐项对照实际图片中的可见轮廓、数量、连接位置和比例；'
+                             '覆盖清单只表示策划选择，不代表已经核验通过。证据看不清时判 uncertain，'
+                             '可见结构冲突判 rework，不凭文字说明宣告通过；omit项不能被生成成未经证实的细节窗。')
         if profile and not revision and profile.get('visual_concept'):
             style_review += '\n本张画面创意与具体审美风险：' + json.dumps(profile['visual_concept'], ensure_ascii=False) + '\n结合实际提示词检查焦点、场景布置和已确认的避错目标；给出具体可执行的返工方向。'
             style_review += ('\n返回JSON还必须提供 visual_checks 数组，逐项覆盖 scene（场景美感与用途）、composition（焦点和空间）、'
                 'content（内容和证据价值）、style（风格与排版）。每项包含 item、status(passed/rework/uncertain)、detail。'
                 'detail 写实际观察与具体修改建议，不以提示词出现关键词判为通过；不适用场景或文字时说明对应的背景/证据组织。')
+        if workflow:
+            style_review += '\n所选 Skill 的独立验收标准：' + review_rules(workflow)
+            if main_image:
+                style_review += '\n本张为商品套图首张，保持产品完整展示、无新增文案和图形。背景与机位按已确认的 ecom 模板方案验收。'
         instructions = ('按用户本次要求与实际编辑提示词检查修改是否完成、是否误改无关内容；本次要求高于旧图需和风格规范。'
             '不要以缺少精确尺寸或与旧版构图不同判为失败。只返回 JSON：'
             'checks 必须覆盖 structure、quantity、proportion、material、color、text、lighting、requirements 八项，不适用时说明。'
             '{"status":"passed|rework|uncertain","summary":"说明","checks":[{"item":"检查项","status":"passed|rework|uncertain","detail":"依据"}]}。') if revision else REVIEW_INSTRUCTIONS
+        if workflow and not revision:
+            from app.visual_quality import VISUAL_REVIEW_RULES
+            instructions = instructions.removesuffix('\n' + VISUAL_REVIEW_RULES)
         raw = _vision(url, key, model, image.read_bytes(), instructions + '\n' + FINAL_PROMPT_POLICY
                       + '\n质检以实际提示词的明确要求为准；按要求改变的特征不算与参考图不一致的错误。'
                       + '\n用户制作要求：' + requirements + '\n实际提示词：' + prompt + style_review, reference=reference,
                       parameters=profile.get('review_parameters', {}) if profile and profile.get('review_model') else store.parameters(owner, 'vision'))
         result = {**parse_review(raw, require_visual=require_visual), 'method': 'vision', 'model': model,
-                  'compared_reference': reference is not None}
+                  'compared_reference': bool(reference),
+                  'compared_reference_count': len(reference) if isinstance(reference, list) else 1 if reference else 0}
     except (AgentError, GenerationError, OSError) as error:
         raw = getattr(error, 'message', '质检执行失败，请人工检查已有原图。')
         result = {'status': 'uncertain', 'summary': raw, 'checks': [], 'method': 'vision',

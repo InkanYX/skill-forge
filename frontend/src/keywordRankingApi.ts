@@ -1,18 +1,19 @@
 import { apiFetch } from './apiFetch';
 
 export type RankStatus='queued'|'running'|'succeeded'|'failed'|'unknown';
-export interface KeywordRow {keyword:string;natural_rank:number|null;ad_rank:number|null;search_volume:number|null;traffic_share:number|null;traffic_types:string[];updated_at:string|null;ad_rank_at:string|null}
-export interface KeywordPage {id:string;cursor:number;status:RankStatus;error:string;created_at:string;updated_at:string;billing:{chargedUnits?:number;remainingUnits?:number;requestId?:string}|null;source_time:string|null}
-export interface KeywordSnapshot {id:string;owner_id:string;author:string;shared:boolean;can_edit:boolean;created_at:string;asin:string;marketplace:string;data_range:'LAST_30_DAYS'|'MONTH';month:string;traffic_type:'ALL'|'ORGANIC'|'ADS';status:RankStatus;loaded_count:number;loaded_pages:number;next_cursor:number|null;truncated:boolean;data_month:string|null;source_time:string|null;period_start:string|null;period_end:string|null;summary:{allAnalyzed?:boolean;keywordCount?:number;asins?:{asin:string;analyzed:boolean}[]};error:string;items?:KeywordRow[];pages?:KeywordPage[];cache_hit?:boolean}
-export interface KeywordComparison {baseline_id:string;current_id:string;note:string;items:{keyword:string;observation:'both'|'new'|'missing';natural_rank_before:number|null;natural_rank_after:number|null;natural_rank_change:number|null;ad_rank_before:number|null;ad_rank_after:number|null;ad_rank_change:number|null;updated_at_before?:string|null;updated_at_after?:string|null;ad_rank_at_before?:string|null;ad_rank_at_after?:string|null}[]}
+export interface SourcePosition {type:string;page:number|null;index:number|null;rank:number|null;observed_at:string|null}
+export interface KeywordRow {keyword:string;natural_rank:number|null;ad_rank:number|null;search_volume:number|null;traffic_share:number|null;traffic_types:string[];updated_at:string|null;ad_rank_at:string|null;positions?:SourcePosition[];natural_rank_at?:string|null;keyword_zh?:string|null;traffic_score?:number|null;organic_score?:number|null;advertising_score?:number|null;acquisition_rate?:number|null;organic_acquisition_rate?:number|null;advertising_acquisition_rate?:number|null;traffic_growth?:number|null;source_state?:string|null}
+export interface KeywordPage {id:string;cursor:number;status:RankStatus;error:string;created_at:string;updated_at:string;billing:{chargedUnits?:number;remainingUnits?:number;requestId?:string}|null;source_time:string|null;cost_credits?:number}
+export interface KeywordSnapshot {id:string;owner_id:string;author:string;shared:boolean;can_edit:boolean;created_at:string;asin:string;marketplace:string;provider?:'sellersprite'|'xiyou';query_period?:unknown;data_range:'LAST_30_DAYS'|'LAST_7_DAYS'|'MONTH';month:string;traffic_type:'ALL'|'ORGANIC'|'ADS';status:RankStatus;loaded_count:number;loaded_pages:number;next_cursor:number|null;truncated:boolean;data_month:string|null;source_time:string|null;period_start:string|null;period_end:string|null;summary:{allAnalyzed?:boolean;keywordCount?:number;asins?:{asin:string;analyzed:boolean}[]};error:string;items?:KeywordRow[];pages?:KeywordPage[];cache_hit?:boolean}
+export interface KeywordComparison {provider?:'sellersprite'|'xiyou';baseline_id:string;current_id:string;note:string;items:{positions_before?:SourcePosition[];positions_after?:SourcePosition[];keyword:string;observation:'both'|'new'|'missing';natural_rank_before:number|null;natural_rank_after:number|null;natural_rank_change:number|null;ad_rank_before:number|null;ad_rank_after:number|null;ad_rank_change:number|null;updated_at_before?:string|null;updated_at_after?:string|null;ad_rank_at_before?:string|null;ad_rank_at_after?:string|null}[]}
 export async function keywordRequest<T>(path:string,method='GET',body?:unknown,signal?:AbortSignal):Promise<T>{
  const response=await apiFetch('/api/keyword-rankings'+path,{method,cache:'no-store',signal:signal||AbortSignal.timeout(20000),headers:body?{'Content-Type':'application/json'}:undefined,body:body?JSON.stringify(body):undefined});
  const value=await response.json();
  if(!response.ok)throw new Error(typeof value.detail==='string'?value.detail:'请求未完成，请检查ASIN、站点和月份。');
  return value;
 }
-export async function exportKeywords(id:string,perPage=48){
- const response=await apiFetch('/api/keyword-rankings/snapshots/'+id+'/export?results_per_page='+perPage,{cache:'no-store',signal:AbortSignal.timeout(20000)});
+export async function exportKeywords(id:string){
+ const response=await apiFetch('/api/keyword-rankings/snapshots/'+id+'/export',{cache:'no-store',signal:AbortSignal.timeout(20000)});
  if(!response.ok)throw new Error('导出失败，请刷新记录后重试。');
  const url=URL.createObjectURL(await response.blob());const link=document.createElement('a');link.href=url;link.download='keywords-'+id+'.csv';link.click();setTimeout(()=>URL.revokeObjectURL(url),1000);
 }

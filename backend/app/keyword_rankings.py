@@ -67,7 +67,8 @@ class Parameters(BaseModel):
     model_config = ConfigDict(extra='forbid')
     asin: str = Field(pattern=r'^[A-Z0-9]{10}$')
     marketplace: str
-    data_range: Literal['LAST_30_DAYS', 'MONTH'] = 'LAST_30_DAYS'
+    provider: Literal['sellersprite', 'xiyou'] = 'sellersprite'
+    data_range: Literal['LAST_30_DAYS', 'LAST_7_DAYS', 'MONTH'] = 'LAST_30_DAYS'
     month: str = Field(default='', pattern=r'^(|\d{4}-(0[1-9]|1[0-2]))$')
     traffic_type: Literal['ALL', 'ORGANIC', 'ADS'] = 'ALL'
 
@@ -78,6 +79,12 @@ class Parameters(BaseModel):
 
     @model_validator(mode='after')
     def valid_period(self):
+        if self.provider == 'xiyou' and (self.data_range == 'LAST_30_DAYS' or (self.data_range == 'MONTH' and not self.month)):
+            raise ValueError('西柚请选择近7天，或指定归档月份。')
+        if self.provider == 'sellersprite' and self.data_range == 'LAST_7_DAYS':
+            raise ValueError('近7天仅支持西柚来源。')
+        if self.data_range != 'MONTH' and self.month:
+            raise ValueError('仅归档月查询可以指定月份。')
         if self.marketplace not in MARKETS:
             raise ValueError('请选择支持的站点。')
         if self.data_range == 'LAST_30_DAYS' and self.month:
@@ -88,6 +95,8 @@ class Parameters(BaseModel):
 
 
 class Submission(Parameters):
+    provider: Literal['sellersprite', 'xiyou'] = 'xiyou'
+    data_range: Literal['LAST_30_DAYS', 'LAST_7_DAYS', 'MONTH'] = 'LAST_7_DAYS'
     request_id: UUID
     refresh: bool = False
     accept_cost: bool = False
@@ -140,24 +149,31 @@ def rank_position(rank, per_page=48):
 def normalize(result, asin):
     if not isinstance(result, dict) or not isinstance(result.get('items'), list) or not isinstance(result.get('page'), dict):
         raise ResearchError('关键词响应格式不完整，结果及扣费待确认。', uncertain=True)
+    from app.keyword_traffic import keyword_metrics
+    raw = result.get('raw', {})
+    data = raw.get('data', {}) if isinstance(raw, dict) else {}
+    source_rows = data.get('list', []) if isinstance(data, dict) else []
+    metrics = {row['searchTerm'].strip().casefold(): keyword_metrics(row) for row in source_rows
+               if isinstance(row, dict) and isinstance(row.get('searchTerm'), str)} if isinstance(source_rows, list) else {}
     records = []
     for item in result['items']:
         if not isinstance(item, dict) or not isinstance(item.get('keyword'), str) or not item['keyword'].strip():
             continue
         matches = item.get('matchedAsins') or []
         match = next((m for m in matches if isinstance(m, dict) and m.get('asin') == asin), {})
-        records.append({'keyword': item['keyword'].strip(), 'natural_rank': number(match.get('rank'), True),
+        records.append({**metrics.get(item['keyword'].strip().casefold(), {}), 'keyword': item['keyword'].strip(), 'natural_rank': number(match.get('rank'), True),
             'ad_rank': number(match.get('adRank'), True), 'search_volume': number(item.get('searchVolume')),
             'traffic_share': number(match.get('trafficShare')),
             'traffic_types': [str(t) for t in item.get('trafficWordTypes', [])] if isinstance(item.get('trafficWordTypes'), list) else [],
-            'updated_at': item.get('updatedTime'), 'ad_rank_at': match.get('adRankTime')})
+            'updated_at': item.get('updatedTime'), 'ad_rank_at': match.get('adRankTime'),
+            'positions': item.get('positions', []), 'natural_rank_at': item.get('naturalRankTime')})
     return records
 
 
 def page_view(page):
     result = json.loads(page.result)
     return {key: getattr(page, key) for key in ('id', 'cursor', 'status', 'error', 'created_at', 'updated_at')} | {
-        'billing': result.get('billing'), 'source_time': result.get('snapshotTime')}
+        'billing': result.get('billing'), 'cost_credits': result.get('cost_credits'), 'source_time': result.get('snapshotTime')}
 
 
 def pages_for(session, identifier):
@@ -197,13 +213,16 @@ def snapshot_view(session, row, user, detail=True):
         'truncated': bool(source.get('page', {}).get('truncated')) or bool(source.get('page', {}).get('hasMore') and cursor is None),
         'data_month': source.get('dataMonth'), 'source_time': source.get('snapshotTime'),
         'period_start': source.get('periodStart'), 'period_end': source.get('periodEnd'),
-        'summary': source.get('summary', {}), 'error': tail.error if tail else ''}
+        'summary': source.get('summary', {}), 'query_period': source.get('queryPeriod'),
+        'provider': json.loads(row.parameters).get('provider', 'sellersprite'), 'error': tail.error if tail else ''}
     if detail:
         output.update(items=list(merged.values()), pages=[page_view(p) for p in pages])
     return output
 
 
 def comparison(current, baseline):
+    if current.get('provider', 'sellersprite') != baseline.get('provider', 'sellersprite'):
+        raise HTTPException(422, '不同数据来源不能直接比较排名。')
     keys = ('asin', 'marketplace', 'data_range', 'month', 'traffic_type')
     if any(current[key] != baseline[key] for key in keys):
         raise HTTPException(422, '请对比同站点、同ASIN、同周期和同流量范围的记录。')
@@ -217,6 +236,7 @@ def comparison(current, baseline):
     for key in dict.fromkeys([*new, *old]):
         before, after = old.get(key), new.get(key)
         value = {'keyword': (after or before)['keyword'], 'observation': 'both' if before and after else 'new' if after else 'missing'}
+        value.update(positions_before=(before or {}).get('positions', []), positions_after=(after or {}).get('positions', []))
         for field in ('natural_rank', 'ad_rank'):
             a, b = (before or {}).get(field), (after or {}).get(field)
             value[field + '_before'], value[field + '_after'] = a, b
@@ -225,8 +245,8 @@ def comparison(current, baseline):
             value[field + '_before'] = (before or {}).get(field)
             value[field + '_after'] = (after or {}).get(field)
         rows.append(value)
-    return {'items': rows, 'baseline_id': baseline['id'], 'current_id': current['id'],
-        'note': '仅比较两份记录已加载的关键词。新增/未返回只表示本次收录差异，不代表新进榜或掉榜；近30天窗口会随查询日期移动。'}
+    return {'items': rows, 'provider': current.get('provider', 'sellersprite'), 'baseline_id': baseline['id'], 'current_id': current['id'],
+        'note': '仅比较同来源记录已加载的关键词。新增/未返回只表示本次收录差异，不代表新进榜或掉榜；近期观测窗口会随查询日期移动。'}
 
 
 def process_keyword_one(engine, client_type=KeywordClient):
@@ -252,15 +272,22 @@ def process_keyword_one(engine, client_type=KeywordClient):
     result = {}
     try:
         if disabled: raise ResearchError('账号已停用，未提交服务商查询。')
-        with client_type() as client:
+        xiyou = configuration.get('provider') == 'xiyou'
+        if xiyou:
+            from app.xiyou_keyword_positions import PositionClient, arguments as position_arguments, adapt
+            params = position_arguments(configuration, page.cursor)
+        selected_client = PositionClient if xiyou and client_type is KeywordClient else client_type
+        with selected_client() as client:
             reserve_attempt(engine, owner, 'research', identifier)
-            result = sanitize(client.call(TOOL, params))
-        normalize(result, params['asins'][0])
+            result = sanitize(client.call(('get_asin_keywords_monthly' if configuration['data_range'] == 'MONTH' else 'get_asin_keywords') if xiyou else TOOL, params))
+        if xiyou:
+            result = adapt(result, configuration, page.cursor)
+        normalize(result, configuration['asin'])
         if params.get('month') and result.get('dataMonth') != params['month']:
             raise ResearchError('来源返回的归档月与请求不一致，未混入当前快照；结果及扣费请核对服务商。', uncertain=True)
         if result['page'].get('hasMore'):
             cursor = result['page'].get('nextCursor')
-            if type(cursor) is not int or cursor <= params['page']['cursor']:
+            if type(cursor) is not int or cursor <= page.cursor:
                 raise ResearchError('来源分页信息异常，已保留返回结果和扣费信息；请核对服务商。', uncertain=True)
         status, error = 'succeeded', ''
     except QuotaExceeded as exc:
@@ -341,15 +368,24 @@ def build_keyword_router(engine):
     def services(request: Request):
         actor(request)
         from app.market_insights import xiyou_key
-        return {'configured': bool(shared_key()), 'xiyou_configured': bool(xiyou_key()), 'page_size': PAGE_SIZE, 'max_results': 3000}
+        return {'configured': bool(xiyou_key()), 'xiyou_configured': bool(xiyou_key()), 'provider': 'xiyou', 'page_size': PAGE_SIZE, 'max_results': 3000}
+
+    @router.get('/record-owners')
+    def owners(request: Request):
+        from app.research_records import record_owners
+        actor(request)
+        with Session(engine) as session:
+            return record_owners(session, select(KeywordSnapshot.owner_id))
 
     @router.get('/snapshots')
-    def snapshots(request: Request, scope: Literal['mine', 'team'] = 'mine', offset: int = Query(0, ge=0)):
+    def snapshots(request: Request, scope: Literal['mine', 'team'] = 'mine', offset: int = Query(0, ge=0), owner_id: str = ''):
         owner = actor(request)
         with Session(engine) as session:
             query = select(KeywordSnapshot)
             if scope == 'mine':
                 query = query.where(KeywordSnapshot.owner_id == owner)
+            elif owner_id:
+                query = query.where(KeywordSnapshot.owner_id == owner_id)
             rows = list(session.scalars(query.order_by(KeywordSnapshot.created_at.desc(), KeywordSnapshot.id).offset(offset).limit(31)))
             return {'items': [snapshot_view(session, row, owner, False) for row in rows[:30]], 'has_more': len(rows) > 30}
 
@@ -443,15 +479,26 @@ def build_keyword_router(engine):
             view = snapshot_view(session, get_snapshot(session, identifier, owner), owner)
         output = io.StringIO(newline='')
         writer = csv.writer(output)
-        writer.writerow(['站点', 'ASIN', '数据范围', '实际归档月', '关键词', '自然排名', '广告排名', '月搜索量估算', '流量占比', '类型', '关键词快照更新时间（非自然排名采集时间）', '广告排名更新时间', '查询创建时间', '自然位置（换算）', '位置换算每页条数', '自然排名采集时间', '广告位置（换算，非实际页内位置）', '响应生成时间（非排名采集时间）'])
+        writer.writerow(['站点', 'ASIN', '数据范围', '实际归档月', '关键词', '自然排名', '广告排名', '月搜索量估算', '流量占比', '类型', '关键词快照更新时间（非自然排名采集时间）', '广告排名更新时间', '查询创建时间', '数据来源', '自然位置（来源实际坐标）', '自然排名采集时间', '广告位置（来源实际坐标）', '响应生成时间（非排名采集时间）', '关键词中文', '总流量得分', '自然流量得分', '广告流量得分', '总获流率（小数）', '自然获流率（小数）', '广告获流率（小数）', '流量环比（小数）', '来源异动'])
         def safe(value):
             text = '' if value is None else str(value)
             return "'" + text if text.lstrip().startswith(('=', '+', '-', '@', '\t', '\r')) else text
+        def positions(item, ads=False):
+            values = []
+            for position in item.get('positions', []):
+                if position['type'] not in (('sp', 'sb', 'sbv', 'sor') if ads else ('or', 'ac', 'oor')):
+                    continue
+                page, index = position.get('page'), position.get('index')
+                coordinate = f'P{page}-{index}' if page and index else f'第{page}页·页内位置未提供' if page else '位置未提供'
+                values.append(f"{position['type'].upper()} {coordinate} [{position.get('observed_at') or '采集时间未提供'}]")
+            return ' | '.join(values) or '来源未提供'
         for item in view['items']:
             writer.writerow([safe(v) for v in [view['marketplace'], view['asin'], view['data_range'], view['data_month'],
                 item['keyword'], item['natural_rank'], item['ad_rank'], item['search_volume'], item['traffic_share'],
                 '|'.join(item['traffic_types']), item['updated_at'], item['ad_rank_at'], view['created_at'],
-                rank_position(item['natural_rank'], results_per_page), results_per_page, '来源未提供', rank_position(item['ad_rank'], results_per_page), view['source_time']]])
+                view['provider'], positions(item), item.get('natural_rank_at'), positions(item, True), view['source_time'],
+                *[item.get(key) for key in ('keyword_zh','traffic_score','organic_score','advertising_score','acquisition_rate',
+                    'organic_acquisition_rate','advertising_acquisition_rate','traffic_growth','source_state')]]])
         return Response(content='\ufeff' + output.getvalue(), media_type='text/csv; charset=utf-8',
             headers={'Content-Disposition': f'attachment; filename="keywords-{view["marketplace"]}-{view["asin"]}.csv"'})
 

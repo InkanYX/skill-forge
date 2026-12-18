@@ -12,7 +12,7 @@ from sqlalchemy import select
 
 from app.database import CreationExecution
 from app.image_jobs import now
-from app.sellersprite import ResearchError, SellerSpriteClient
+from app.sellersprite import ResearchError, SellerSpriteClient, review_arguments, REVIEW_CONTRACT
 
 MARKETS = ('AE', 'AU', 'BR', 'CA', 'DE', 'ES', 'FR', 'IN', 'IT', 'JP', 'MX', 'UK', 'US')
 
@@ -131,10 +131,10 @@ def _reviews(value):
 def normalized_reviews(steps, settings):
     reviews, seen = [], set()
     for step in steps.values():
-        if step.get('name') != 'asin.review.list' or step.get('status') != 'succeeded':
+        if step.get('name') != 'asin.review.list' or not step.get('data'):
             continue
         asin = step['arguments']['asin']
-        for row in _reviews(step.get('data'))[:step['arguments']['limit']]:
+        for row in _reviews(step.get('data'))[:step['arguments'].get('size', step['arguments'].get('limit', 100))]:
             body = next((row[key] for key in ('content', 'body', 'text', 'reviewText', 'reviewContent', 'reviewBody', 'review')
                          if isinstance(row.get(key), str) and row[key].strip()), '')
             title = str(row.get('title') or row.get('reviewTitle') or '')[:300]
@@ -167,7 +167,7 @@ def _progress(store, execution_id, report, current=''):
     with Session(store.engine) as session, session.begin():
         execution = session.get(CreationExecution, execution_id)
         if execution:
-            execution.output = json.dumps({'research_progress': summary}, ensure_ascii=False)
+            execution.output = json.dumps({**json.loads(execution.output), 'research_progress': summary}, ensure_ascii=False)
             execution.updated_at = now()
 
 
@@ -187,12 +187,18 @@ def collect_research(store, execution_id, project_id, config, refresh=False, cli
     for asin in own_asins:
         args = {'marketplace': settings.marketplace, 'asin': asin}
         plan.extend([(asin + ':content', 'asin.content.list', args),
-            (asin + ':critical', 'asin.review.list', {**args, 'star': [1, 2, 3], 'sort': 'HELPFUL_DESC', 'limit': settings.reviews_per_asin // 2}),
-            (asin + ':positive', 'asin.review.list', {**args, 'star': [4, 5], 'sort': 'HELPFUL_DESC', 'limit': settings.reviews_per_asin - settings.reviews_per_asin // 2})])
+            (asin + ':critical', 'asin.review.list', review_arguments(asin, settings.marketplace, [1, 2, 3], settings.reviews_per_asin // 2)),
+            (asin + ':positive', 'asin.review.list', review_arguments(asin, settings.marketplace, [4, 5], settings.reviews_per_asin - settings.reviews_per_asin // 2))])
     report['planned_calls'] = len(plan)
     steps = report['steps']
+    # Old rejected parameter sets may have exhausted their retry allowance. Only
+    # definite failures can migrate; successful/uncertain paid calls stay intact.
+    for identifier, name, args in plan:
+        old = steps.get(identifier, {})
+        if name == 'asin.review.list' and old.get('status') == 'failed' and old.get('contract_version') != REVIEW_CONTRACT:
+            old.update(attempts=0, contract_version=REVIEW_CONTRACT)
     pending = [(identifier, name, args) for identifier, name, args in plan if steps.get(identifier, {}).get('status') not in ('succeeded', 'unknown')
-               and steps.get(identifier, {}).get('attempts', 0) < 2]
+               and (steps.get(identifier, {}).get('status') == 'pending' or steps.get(identifier, {}).get('attempts', 0) < 2)]
     report['cache_hit'] = not pending
     report['warnings'] = []
     report.pop('connection_error', None)
@@ -202,7 +208,10 @@ def collect_research(store, execution_id, project_id, config, refresh=False, cli
             with (client_factory or SellerSpriteClient)() as client:
                 for identifier, name, args in pending:
                     previous_attempts = steps.get(identifier, {}).get('attempts', 0)
-                    step = {'name': name, 'arguments': args, 'attempts': previous_attempts + 1, 'status': 'unknown', 'started_at': now()}
+                    previous_data = steps.get(identifier, {}).get('data')
+                    step = {'name': name, 'arguments': args, 'attempts': previous_attempts + 1, 'status': 'unknown', 'started_at': now(),
+                            'contract_version': REVIEW_CONTRACT if name == 'asin.review.list' else 1}
+                    if previous_data: step['data'] = previous_data
                     steps[identifier] = step
                     # Persist before sending. A process interruption must not silently repeat a paid request.
                     _save(path, report)
@@ -215,8 +224,17 @@ def collect_research(store, execution_id, project_id, config, refresh=False, cli
                             quota_owner = quota_session.scalar(select(CreationProject.owner_id).where(CreationProject.id == project_id))
                         reserve_attempt(store.engine, quota_owner, 'research', execution_id)
                         queries_started = True
-                        step['data'] = _safe_data(client.call(name, args))
+                        received = _safe_data(client.call(name, args))
+                        if name == 'asin.review.list' and isinstance(previous_data, dict) and isinstance(received, dict):
+                            # An async snapshot can temporarily contain fewer rows. Retain
+                            # already obtained evidence without requesting another page.
+                            rows = _reviews(previous_data) + _reviews(received)
+                            unique = {str(row.get('reviewId') or row.get('id') or json.dumps(row, sort_keys=True)): row for row in rows}
+                            received = {**received, 'reviews': list(unique.values())[:args['size']]}
+                        step['data'] = received
                         step['status'], step['collected_at'] = 'succeeded', now()
+                        if name == 'asin.review.list' and isinstance(received, dict) and received.get('allStarsDone') is False:
+                            step['status'] = 'pending'
                     except QuotaExceeded as error:
                         step['status'], step['error'] = 'failed', str(error)
                         report['warnings'].append(str(error))
@@ -238,6 +256,8 @@ def collect_research(store, execution_id, project_id, config, refresh=False, cli
     report['warnings'].extend(step['error'] for step in steps.values() if step.get('error'))
     if any(step['status'] == 'unknown' for step in steps.values()):
         report['warnings'].append('有查询结果待确认，可能已扣额度；再次分析不会重发这些查询。确认服务商状态后，可显式刷新调研。')
+    if any(step['status'] == 'pending' for step in steps.values()):
+        report['warnings'].append('卖家精灵正在异步采集评论，当前只是库内快照；请稍后点击“继续获取评论”，不会重查已完成的来源。')
     report['warnings'].append('评论为父体维度，可能包含其他子款；好差评分层采样不能代表全体买家占比。')
     if not report['reviews']:
         report['warnings'].append('未获得可识别的有效评论，本次不能据此计算买家关注度或宣称评论支持。')
@@ -264,9 +284,13 @@ def public_report(report):
     return {key: value for key, value in report.items() if key != 'steps'} | {
         'sources': [{'id': key, 'tool': step['name'], 'arguments': step['arguments'],
                      'status': step['status'], 'collected_at': step.get('collected_at'),
+                     'diagnostic': step.get('diagnostic'),
                      'data': step.get('data') if step['name'] != 'asin.review.list' else _metadata(step.get('data')),
                      'error': step.get('error')} for key, step in report['steps'].items()],
-        'review_count': len(report.get('reviews', []))}
+        'review_count': len(report.get('reviews', [])),
+        'reviews_pending': any(step['status'] == 'pending' for step in report['steps'].values()),
+        'retryable': any(step['status'] == 'pending' or (step['status'] == 'failed' and (
+            step.get('attempts', 0) < 2 or step.get('contract_version') != REVIEW_CONTRACT)) for step in report['steps'].values())}
 
 
 def research_context(report):
@@ -312,6 +336,17 @@ def normalize_confirmed_point(point):
         '用户已确认该卖点适用于当前产品，应按当前优先级安排展示，无需补传依据。'
         '仅采用用户确认的定性能力；未明确提供的风速、雪载、防水或UV等级、认证、年限等具体指标不得编造，'
         '不扩大为100%、永不、极端天气安全等绝对承诺。历史待核实备注仅供追溯，不再作为停用此卖点的理由。')
+
+
+def selling_points_summary(points):
+    enabled = [point for point in points if point['priority'] != 'VERIFY']
+    if enabled:
+        return '\n'.join(f"{index + 1}. [{point['priority']}] {point['title']}"
+                         for index, point in enumerate(enabled))
+    # A valid candidate pool can contain only pending points, especially before
+    # market ranking. Preserve it without treating any candidate as a proven claim.
+    return ('暂无可直接使用的已确认卖点，以下候选均待核实，不能直接作为产品优势或性能承诺：\n'
+            + '\n'.join(f"{index + 1}. [VERIFY] {point['title']}" for index, point in enumerate(points)))
 
 
 def validate_ranked_points(content, materials, goal, report, *, auto_rank=False):
@@ -374,8 +409,7 @@ def validate_ranked_points(content, materials, goal, report, *, auto_rank=False)
             warning = '缺少当前产品的明确资料依据，需先核实，不能直接作为性能承诺。'
             point['expression_limits'] = point['expression_limits'].removeprefix(warning)
     if not auto_rank and content.get('ranked_selling_points'):
-        content['selling_points'] = '\n'.join(f"{index + 1}. [{point['priority']}] {point['title']}"
-            for index, point in enumerate(content['ranked_selling_points']) if point['priority'] != 'VERIFY')
+        content['selling_points'] = selling_points_summary(content['ranked_selling_points'])
     if auto_rank:
         points = content.get('ranked_selling_points') or []
         # Compare frequencies only when every point was assessed against the same full sample.
@@ -383,8 +417,7 @@ def validate_ranked_points(content, materials, goal, report, *, auto_rank=False)
             priority = {'P1': 0, 'P2': 1, 'P3': 2, 'VERIFY': 3}
             points.sort(key=lambda point: (point['priority'] == 'VERIFY',
                 -point['review_metrics']['groups']['all']['mentions'], priority[point['priority']]))
-        content['selling_points'] = '\n'.join(f"{index + 1}. [{point['priority']}] {point['title']}"
-            for index, point in enumerate(points) if point['priority'] != 'VERIFY') if points else content.get('selling_points', '')
+        content['selling_points'] = selling_points_summary(points) if points else content.get('selling_points', '')
     return content
 
 

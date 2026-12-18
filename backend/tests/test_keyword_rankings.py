@@ -20,7 +20,8 @@ ASIN = 'B012345678'
 
 def submit(client, **options):
     return client.post('/api/keyword-rankings/queries', json={
-        'request_id': str(uuid4()), 'asin': ASIN, 'marketplace': 'US', 'accept_cost': True, **options})
+        'request_id': str(uuid4()), 'asin': ASIN, 'marketplace': 'US', 'accept_cost': True,
+        'provider': 'sellersprite', 'data_range': 'LAST_30_DAYS', **options})
 
 
 def detail(client, value):
@@ -230,15 +231,16 @@ def test_position_conversion_and_export_preserve_rank_time_meanings(accounts):
     process_keyword_one(engine, Fake)
     endpoint = '/api/keyword-rankings/snapshots/'+value['id']+'/export'
     rows = list(csv.DictReader(io.StringIO(client.get(endpoint).text.lstrip('\ufeff'))))
-    assert rows[0]['自然位置（换算）'] == 'P2-1'
+    assert rows[0]['自然位置（来源实际坐标）'] == '来源未提供'
     assert rows[0]['自然排名'] == '49' and rows[0]['广告排名'] == '5'
-    assert rows[0]['广告位置（换算，非实际页内位置）'] == 'P1-5'
-    assert rows[0]['自然排名采集时间'] == '来源未提供'
+    assert rows[0]['广告位置（来源实际坐标）'] == '来源未提供'
+    assert rows[0]['自然排名采集时间'] == ''
+    assert rows[0]['数据来源'] == 'sellersprite'
     assert rows[0]['广告排名更新时间'] == '2026-11-30T01:00:00Z'
     assert rows[0]['关键词快照更新时间（非自然排名采集时间）'] == '2026-12-01T01:00:00Z'
     assert rows[0]['响应生成时间（非排名采集时间）'] == '2026-12-02T01:00:00Z'
     custom = list(csv.DictReader(io.StringIO(client.get(endpoint+'?results_per_page=24').text.lstrip('\ufeff'))))
-    assert custom[0]['自然位置（换算）'] == 'P3-1'
+    assert custom[0]['自然位置（来源实际坐标）'] == '来源未提供'
     assert client.get(endpoint+'?results_per_page=0').status_code == 422
     assert client.get(endpoint+'?results_per_page=201').status_code == 422
 

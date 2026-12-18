@@ -38,7 +38,10 @@ def planners(monkeypatch, events, response=None, failure=False):
         if failure:
             from app.agent_runtime import AgentError
             raise AgentError('视觉接口返回403', diagnostic={'http_status': 403})
-        assert image.startswith(b'\xff\xd8') and kwargs.get('reference') is None
+        assert image.startswith(b'\xff\xd8')
+        if kwargs.get('reference') is not None:
+            assert kwargs['reference'].startswith(b'\xff\xd8')
+            assert '同时对照两张图片' in question
         with Image.open(io.BytesIO(image)) as preview:
             assert max(preview.size) <= 1600
         return '根据用户要求增加可见高度，不推断实际厘米数。'
@@ -58,7 +61,6 @@ def test_disabled_skill_only_reads_card_and_current_artwork_then_edits(workflow,
     events = []; planners(monkeypatch, events)
     monkeypatch.setattr('app.revision_materials.revision_materials', lambda *args: pytest.fail('uploads disabled'))
     monkeypatch.setattr('app.skill_agent.plan_with_skills', lambda *args, **kwargs: pytest.fail('no skill reads'))
-    monkeypatch.setattr('app.standard_image_worker.identity_reference', lambda *args: pytest.fail('no original photo reads'))
     def execute(folder, profile, key, prompt, reference):
         events.append('edit')
         assert reference == artifact(directory, source['id'], 'result.png').read_bytes()
@@ -132,7 +134,7 @@ def test_opt_in_can_read_relevant_uploads_without_mandatory_coverage(workflow, m
             material_path(directory, row.project_id, mid).write_bytes(raw)
             row.name, row.media_type, row.digest, row.size = 'manual.pdf', 'application/pdf', hashlib.sha256(raw).hexdigest(), len(raw)
     def chat(url, key, model, messages, tools=None, **kwargs):
-        assert {tool['function']['name'] for tool in tools} == {'read_material', 'view_material'}
+        assert {tool['function']['name'] for tool in tools} == {'read_material', 'view_material', 'view_edit_image'}
         assert json.loads(messages[1]['content'])['materials'][0]['id'] == mid
         if method and not any(item['role'] == 'tool' for item in messages):
             return {'tool_calls': [{'id': 'selected', 'type': 'function', 'function': {'name': method,
@@ -145,6 +147,76 @@ def test_opt_in_can_read_relevant_uploads_without_mandatory_coverage(workflow, m
     record = value['execution_result']['revision_analysis']
     assert record['read_uploaded_materials'] is True
     assert len(record['material_reads']) == (1 if method else 0)
+
+
+@pytest.mark.parametrize('use_skill', [False, True])
+def test_planner_can_reinspect_actual_edit_image_without_upload_permission(workflow, monkeypatch, use_skill):
+    client, store, _, directory, *_ = workflow
+    _, target, _ = revised(workflow, use_skill=use_skill)
+    inspected = []
+    artwork = artifact(directory, target['id'], 'reference.png').read_bytes()
+
+    def vision(url, key, model, image, question, **kwargs):
+        inspected.append(image)
+        assert kwargs.get('reference') is None
+        return '实际底图前排有四根立柱，需要删除多余立柱。'
+
+    def chat(url, key, model, messages, tools=None, **kwargs):
+        names = {item['function']['name'] for item in tools}
+        assert 'view_edit_image' in names and 'view_material' not in names
+        if not any(item['role'] == 'tool' for item in messages):
+            return {'tool_calls': [{'id': 'base', 'type': 'function', 'function': {
+                'name': 'view_edit_image', 'arguments': json.dumps({'question': '确认前排支柱位置'})}}]}
+        evidence = json.loads(next(item['content'] for item in messages if item['role'] == 'tool'))
+        assert evidence['edit_reference']['sha256'] == hashlib.sha256(artwork).hexdigest()
+        assert evidence['edit_reference']['role'] == 'actual_edit_input'
+        return {'content': json.dumps(PLAN)}
+
+    monkeypatch.setattr('app.agent_runtime._vision', vision)
+    monkeypatch.setattr('app.agent_runtime._chat', chat)
+    monkeypatch.setattr('app.revision_materials.revision_materials', lambda *args: pytest.fail('uploads disabled'))
+    assert process_standard_one(store, fake_executor,
+        reviewer=lambda *args, **kwargs: {'status': 'uncertain', 'summary': '待审核', 'checks': []})
+    value = client.get('/api/image-jobs/' + target['id']).json()
+    assert value['status'] == 'succeeded', value['message']
+    record = value['execution_result']['revision_analysis']
+    assert [r['method'] for r in record['edit_reference_reads']] == ['initial_vision', 'view_edit_image']
+    assert len(inspected) == 2 and inspected[0] == inspected[1]
+    assert not record['material_reads']
+
+
+def test_material_inspection_compares_reference_against_actual_edit_canvas(workflow, monkeypatch):
+    client, store, _, directory, *_ = workflow
+    source, target, _ = revised(workflow, enabled=True)
+    _, mid = attach_materials(workflow, source['id'])
+    comparisons = []
+
+    def vision(url, key, model, image, question, **kwargs):
+        if kwargs.get('reference') is not None:
+            comparisons.append((image, kwargs['reference']))
+            assert '待分析图片是本轮实际编辑底图' in question
+        return '已查看实际底图，并对照结构参考；修正顶部梁网。'
+
+    def chat(url, key, model, messages, tools=None, **kwargs):
+        payload = json.loads(messages[1]['content'])
+        assert payload['edit_reference']['source_job_id'] == source['id']
+        assert payload['edit_reference']['available'] is True
+        if not any(item['role'] == 'tool' for item in messages):
+            return {'tool_calls': [{'id': 'structure', 'type': 'function', 'function': {
+                'name': 'view_material', 'arguments': json.dumps({'material_id': mid, 'page': 1})}}]}
+        return {'content': json.dumps(PLAN)}
+
+    monkeypatch.setattr('app.agent_runtime._vision', vision)
+    monkeypatch.setattr('app.agent_runtime._chat', chat)
+    assert process_standard_one(store, fake_executor,
+        reviewer=lambda *args, **kwargs: {'status': 'uncertain', 'summary': '待审核', 'checks': []})
+    value = client.get('/api/image-jobs/' + target['id']).json()
+    assert value['status'] == 'succeeded', value['message']
+    assert len(comparisons) == 1
+    from app.creation_materials import preview_bytes
+    expected = preview_bytes(io.BytesIO(artifact(directory, target['id'], 'reference.png').read_bytes()), False)
+    assert comparisons[0][0] == expected
+    assert value['execution_result']['revision_analysis']['material_reads'][0]['material_id'] == mid
 
 
 def test_opt_in_is_not_inherited_and_fingerprint_captures_choice(workflow):

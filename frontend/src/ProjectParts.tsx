@@ -24,7 +24,7 @@ export function ProjectMaterials({project,locked,onUpload,onRemove,styleOnly=fal
     const rejected:string[]=[];const files:File[]=[];
     for(const file of incoming){
       if(!allowed.test(file.name)){rejected.push(`${file.name}（格式不支持）`);continue;}
-      if(file.size>20*1024*1024){rejected.push(`${file.name}（超过 20 MB）`);continue;}
+      if(file.size>200*1024*1024){rejected.push(`${file.name}（超过 200 MB）`);continue;}
       files.push(file);
     }
     setUploadError(rejected.length?`未上传 ${rejected.length} 个文件：${rejected.slice(0,3).join('、')}${rejected.length>3?' 等':''}`:'');
@@ -39,10 +39,10 @@ export function ProjectMaterials({project,locked,onUpload,onRemove,styleOnly=fal
   return <section className="guided-card" id={id} aria-busy={uploading>0}><h3>{styleOnly?'本次素材与风格参考':'产品资料'}</h3><p>{styleOnly?'产品素材沿用已确认的分析。可补充风格和排版参考图。':'上传说明书、规格书、实拍和产品图，供分析与后续制作共同使用。'}</p>
     <div className="guided-material-list">{project.materials.map(item=><article key={item.id}><a href={materialUrl(project.id,item.id)} target="_blank" rel="noreferrer">{item.media_type.startsWith('image/')&&<img src={materialUrl(project.id,item.id)+'?preview=true'} alt={item.name} loading="lazy"/>}<strong>{item.name}</strong></a><small>{item.kind}{item.media_type==='application/pdf'?' · '+item.pages+' 页':''}</small>{(!styleOnly||['风格参考','排版参考'].includes(item.kind))&&<button type="button" disabled={busy} onClick={()=>onRemove(item.id)}>移除</button>}</article>)}</div>
     {!project.materials.length&&uploading===0&&<p>还没有上传资料。</p>}
-    <div className="material-upload-block"><span className="material-upload-title">上传资料</span><div className="material-uploader"><select aria-label="资料类型" title="资料类型" value={kind} disabled={busy} onChange={e=>setKind(e.target.value)}>{(styleOnly?['风格参考','排版参考']:['说明书','规格书','产品实拍','产品图','结构细节','其他']).map(value=><option key={value}>{value}</option>)}</select></div><FileDropZone disabled={busy} accept={styleOnly?'.png,.jpg,.jpeg,.webp':'.pdf,.png,.jpg,.jpeg,.webp'} hint={styleOnly?'支持多张 PNG、JPG、WebP，每张不超过 20 MB':'支持多个 PDF、PNG、JPG、WebP，每个不超过 20 MB'} onFiles={files=>void choose(files)}/></div>
+    <div className="material-upload-block"><span className="material-upload-title">上传资料</span><div className="material-uploader"><select aria-label="资料类型" title="资料类型" value={kind} disabled={busy} onChange={e=>setKind(e.target.value)}>{(styleOnly?['风格参考','排版参考']:['说明书','规格书','产品实拍','产品图','结构细节','其他']).map(value=><option key={value}>{value}</option>)}</select></div><FileDropZone disabled={busy} accept={styleOnly?'.png,.jpg,.jpeg,.webp':'.pdf,.png,.jpg,.jpeg,.webp'} hint={styleOnly?'支持多张 PNG、JPG、WebP，每张不超过 200 MB':'支持多个 PDF、PNG、JPG、WebP，每个不超过 200 MB'} onFiles={files=>void choose(files)}/></div>
     {uploading>0&&<div className="upload-progress" role="status" aria-live="polite"><span className="upload-spinner" aria-hidden="true"/><span>已上传 {progress.done} / {progress.total} · {progress.name}</span><progress value={progress.done} max={progress.total} aria-label="资料上传进度"/></div>}
     {uploadError&&<p className="feedback feedback-warning" role="alert">{uploadError}</p>}
-    <small>单份最多 20 MB，每个产品或方案最多 100 份、合计 300 MB。PDF 最多 100 页。</small>
+    <small>单份最多 200 MB，每个产品或方案最多 100 份、合计 500 MB。PDF 最多 100 页。</small>
   </section>;
 }
 export function ProjectHistory({project,stages}:{project:Project;stages:('analysis'|'brief'|'prompts')[]}){

@@ -1,0 +1,10 @@
+.mi-competitors{border-top:3px solid #315e4b;background:linear-gradient(150deg,#f9fbf5 0,#fff 35%)}
+.mi-competitor-toolbar{display:flex;align-items:center;flex-wrap:wrap;gap:12px;margin:22px 0}
+.mi-competitor-toolbar>label{flex:1;min-width:260px}.mi-competitor-toolbar .mi-tag{align-self:end;margin-bottom:10px}
+.mi-research-goal{margin-top:18px}.mi-opportunities{border-top:1px solid #d8e3cf;margin-top:28px;padding-top:26px}
+.mi-opportunities h4{margin:8px 0}.mi-term-table{min-width:760px}.mi-term-table td{vertical-align:top}
+.mi-term-table td:first-child{width:25%}.mi-term-table td:first-child label{display:flex;flex-direction:row;align-items:center;line-height:1.7}
+.mi-term-table td:nth-child(2){width:20%}.mi-term-table td:nth-child(3){width:15%}.mi-term-table td:nth-child(4){width:40%}
+.mi-term-table select+select{margin-top:8px}.mi-opportunity-results{margin-top:24px;padding:20px;border:1px solid #dce5d2;background:#f5f8ef;border-radius:10px}
+.mi-competitors .mi-metrics small{font-size:11px;color:#71816d;line-height:1.8;display:block}.mi-competitors .mi-metrics p{font-size:12px;line-height:1.8}
+.mi-competitors .mi-metrics strong{font-size:21px;overflow-wrap:anywhere}.mi-competitors .mi-report{margin-top:24px;padding-top:20px}

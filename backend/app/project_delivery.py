@@ -189,7 +189,7 @@ def build_delivery_router(store):
             source_refs = set(session.scalars(select(CreationMaterial.id).where(CreationMaterial.project_id == source.id)))
             for shot_id, job in zip(shot_ids, jobs):
                 refs = prompt_items[shot_id]['reference_ids']
-                if len(refs)>7: raise HTTPException(422,'单张适配参考图超过8张，请先缩减来源方案参考范围。')
+                if len(refs)+len(shots[shot_id].get('evidence_pages',[]))>7: raise HTTPException(422,'单张适配参考图与说明书证据页超过8张，请先缩减来源方案参考范围。')
                 if set(refs) - source_refs: raise HTTPException(409, '来源参考资料缺失，未提交适配任务。')
                 if not artifact(store.directory,job.id,'result.png').is_file():
                     raise HTTPException(409,f'{source_label}原图文件缺失，未提交{label}任务。')

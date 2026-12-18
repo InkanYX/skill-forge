@@ -31,7 +31,7 @@ def completed(accounts,owner,kind='plan'):
         for identifier,stage,content in [(analysis,'analysis',{'facts':'同款产品实物','selling_points':'连接可靠','questions':''}),(brief,'brief',{'art_direction':'场景纵深','shots':[{'id':'shot','name':'结构展示','size':'1464x600','reference_ids':[mid]}]})]:
             session.add(CreationDocument(id=identifier,project_id=project_id,stage=stage,version=1,confirmed_at=now(),created_at=now(),content=json.dumps(content)))
         session.add(ImageJob(id=jid,owner_id=owner,task_id=project_id,request_id=jid,fingerprint='f'*64,config_id=str(uuid4()),config_name='PRIVATE-CONFIG',
-            base_url='https://private.invalid/v1',encrypted_key='PRIVATE-ENCRYPTED-KEY',model_name='image-model',prompt='Actual final prompt',size='1464x600',mode='edit',status='succeeded',created_at=now(),updated_at=now(),
+            base_url='https://private.invalid/v1',encrypted_key='PRIVATE-ENCRYPTED-KEY',model_name='image-model',prompt='Actual final prompt',size='1464x600',mode='edit',status='succeeded',created_at='2026-12-09T00:00:00+00:00',updated_at=now(),
             shot_name='结构展示',execution_profile=json.dumps({'shot_role':'main','image_type':'listing','api_key':'PRIVATE-KEY','reference_manifest':[{'id':mid,'kind':'产品实拍'}]}),
             execution_result=json.dumps({'native_pixels':[12,8],'diagnostic':{'response_body':'PRIVATE-RESPONSE'},'agent_review':{'status':'passed','summary':'结构核对通过','checks':[]}})))
         session.add(CreativeCase(id=str(uuid4()),owner_id=owner,job_id=jid,title='反馈',experience='保留自然阴影',issues='',outcome='satisfied',requested_change='',updated_at=now()))

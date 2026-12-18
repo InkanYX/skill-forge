@@ -1,6 +1,6 @@
 import { useEffect, useRef } from 'react';
 import type { Project } from './creationProjectApi';
-import { productionProgress, unsubmittedShotIds } from './projectProgress.mjs';
+import { productionProgress, unsubmittedShotIds, isEcomSingle, planningDestination } from './projectProgress.mjs';
 
 type Step = 'materials'|'analysis'|'brief'|'prompts'|'images';
 const steps: {id:Step;title:string}[] = [
@@ -36,18 +36,19 @@ export default function CreationFlow({project,current,dirty=false,onStep}:{proje
     return ()=>observer.disconnect();
   },[current]);
   const product=project.kind==='product';
+  const single=isEcomSingle(project);
   const sourceId=product?project.id:project.source?.product_id||project.source_product_id;
   const progress=productionProgress(project);
   const isDone=(step:Step)=>step==='materials'?!!(project.materials.length||project.settings.goal?.trim()):step==='images'?!!project.documents.prompts?.confirmed_at&&progress.complete&&!unsubmittedShotIds(project).length:!!project.documents[step]?.confirmed_at;
   const accessible=(step:Step)=>step==='materials'||step==='analysis'?!!sourceId:step==='brief'?!!project.documents.analysis?.confirmed_at:step==='prompts'?!product&&!!project.documents.brief?.confirmed_at:!product&&!!project.documents.prompts?.confirmed_at;
-  const href=(step:Step)=>step==='materials'||step==='analysis'?`#/products?project=${encodeURIComponent(sourceId||'')}&tab=${step}${product?'':'&return_plan='+encodeURIComponent(project.id)}`:product?`#/products?project=${encodeURIComponent(project.id)}&tab=plans`:step==='images'?`#/studio?project=${encodeURIComponent(project.id)}`:`#/planning?project=${encodeURIComponent(project.id)}&stage=${step}`;
+  const href=(step:Step)=>step==='materials'||step==='analysis'?`#/products?project=${encodeURIComponent(sourceId||'')}&tab=${step}${product?'':'&return_plan='+encodeURIComponent(project.id)}`:product?`#/products?project=${encodeURIComponent(project.id)}&tab=plans`:planningDestination(project,step);
   const local=(step:Step)=>product?(step==='materials'||step==='analysis'):(current==='images'?step==='images':step==='brief'||step==='prompts');
   return <section className="creation-flow" aria-label="当前创作进度">
     <nav className="creation-flow-steps" ref={navigation} aria-label={product?'产品分析流程':current==='images'?'图片制作流程':'图片策划阶段'}>
       {steps.map((step,index)=>{
         const active=current===step.id;const done=isDone(step.id);const allowed=accessible(step.id)||active;
         const className=`creation-flow-step${active?' is-current':''}${done?' is-done':''}`;
-        const content=<><span className="flow-step-number" aria-hidden="true">{done?'✓':String(index+1).padStart(2,'0')}</span><span><strong>{step.title}</strong><small>{active?'当前阶段':done?'已完成':allowed?'可继续':step.id==='brief'?'先确认卖点':step.id==='prompts'?'先确认图需':'先确认提示词'}</small></span></>;
+        const content=<><span className="flow-step-number" aria-hidden="true">{done?'✓':String(index+1).padStart(2,'0')}</span><span><strong>{single&&step.id==='brief'?'单张设计':step.title}</strong><small>{active?'当前阶段':done?'已完成':allowed?'可继续':step.id==='brief'?'先确认卖点':step.id==='prompts'?'先确认图需':'先确认提示词'}</small></span></>;
         if(local(step.id))return <button key={step.id} type="button" className={className} aria-current={active?'step':undefined} disabled={!allowed} onClick={()=>onStep?.(step.id)}>{content}</button>;
         return allowed?<a key={step.id} className={className} href={href(step.id)} aria-current={active?'step':undefined}>{content}</a>:<span key={step.id} className={className} aria-disabled="true">{content}</span>;
       })}

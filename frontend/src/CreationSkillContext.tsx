@@ -24,7 +24,7 @@ export function CreationSkillProvider({ children }: { children: ReactNode }) {
   async function reload() {
     try {
       const items = await listPackages();
-      const available = items.filter(item => item.current_version && (item.source === 'builtin' || !item.owner_id || item.owner_id === user.id));
+      const available = items.filter(item => !['baoyu-infographic','ecom-details-image'].includes(item.name) && item.current_version && (item.source === 'builtin' || !item.owner_id || item.owner_id === user.id));
       setPackages(available); setError('');
       setSelectedIds(previous => previous.filter(id => available.some(item => item.id === id)));
     } catch (err) { setError(err instanceof Error ? err.message : '制作技能读取失败'); }

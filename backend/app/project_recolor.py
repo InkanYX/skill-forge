@@ -215,4 +215,6 @@ def build_recolor_router(store):
                 if folder.is_dir(): shutil.rmtree(folder)
             raise
 
+    from app.upload_recolor import build_upload_recolor_router
+    router.include_router(build_upload_recolor_router(store))
     return router

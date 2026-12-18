@@ -7,6 +7,7 @@ from fastapi import HTTPException
 from sqlalchemy import select
 from app.database import CreationProject, CreationDocument
 from app.image_purpose import main_shot_ids
+from app.image_workflows import single_image
 
 LABELS={'optimize':'优化当前方案','replan':'重新策划一套','directed':'按指定方向策划'}
 POLICIES={
@@ -54,10 +55,12 @@ def prepare_context(session, project, payload, mode, direction):
     priorities = {'P1': 0, 'P2': 1, 'P3': 2}
     points = (payload.get('previous', {}).get('analysis') or {}).get('ranked_selling_points') or []
     ordered = sorted((p for p in points if p['priority'] in priorities), key=lambda p: priorities[p['priority']])
-    context={'mode':mode,'label':LABELS[mode],'direction':direction.strip(),'mode_policy':POLICIES[mode],
+    single = single_image(payload.get('settings', {}).get('skill'))
+    context={'mode':mode,'label':('优化本张设计' if mode == 'optimize' else '策划本张商品图') if single else LABELS[mode],'direction':direction.strip(),
+        'mode_policy': ('只围绕本张用途和用户重点卖点设计一张商品图，不要求覆盖全部P1，不读取其他策划。优化时保留本张ID。' if single else POLICIES[mode]),
         'selling_point_order': [{'id': p['id'], 'title': p['title'], 'priority': p['priority'],
             'user_confirmed': bool(p.get('user_confirmed'))} for p in ordered],
-        'history':history_for(session, project) if mode != 'optimize' else [],
+        'history':history_for(session, project) if mode != 'optimize' and not single else [],
         'history_policy':'仅比较当前用户同产品的近期主题摘要，不继承旧方案的事实、风格或整套布局。',
         'constraints':'保留确认的产品事实、SKU、必选卖点、图型职责及明确尺寸；主图保护不计为内容重复。'}
     payload['content_planning']=context
@@ -77,6 +80,8 @@ def matched_points(shot, points):
 
 def require_priority_coverage(payload, result):
     """Enforce content coverage independently of design-card validation."""
+    if single_image(payload.get('settings', {}).get('skill')):
+        return
     points = (payload.get('content_planning') or {}).get('selling_point_order', [])
     shots = result.get('shots') or []
     covered = set().union(*(matched_points(s, points) for s in shots)) if shots else set()
@@ -104,7 +109,7 @@ def review_plan(payload, result):
     protected=main_shot_ids(payload['settings'],result)
     points = context.get('selling_point_order', [])
     covered = set().union(*(matched_points(s, points) for s in current)) if current else set()
-    missing = [p for p in points if p['priority'] == 'P1' and p['id'] not in covered]
+    missing = [] if single_image(payload.get('settings', {}).get('skill')) else [p for p in points if p['priority'] == 'P1' and p['id'] not in covered]
     warnings = ['未覆盖核心卖点：' + '、'.join(p['title'] for p in missing)] if missing else []
     unmapped = [i+1 for i, s in enumerate(current) if s['id'] not in protected and points and not matched_points(s, points)]
     if unmapped: warnings.append('第 ' + '、'.join(map(str, unmapped)) + ' 张未关联有效卖点，请核对卖点标识。')

@@ -3,6 +3,9 @@ import re
 
 
 def project_image_type(settings):
+    from app.image_workflows import isolated, image_type
+    if isolated(settings.get('skill')):
+        return image_type(settings['skill'])
     if settings.get('image_type') in ('listing', 'a_plus', 'detail'):
         return settings['image_type']
     selected = (settings.get('learning') or {}).get('image_type', 'any')
@@ -20,6 +23,9 @@ def resolved_shot_size(settings, size='default'):
     """Use a concrete canvas for typed plans; explicit shot dimensions win."""
     if size and size != 'default':
         return size
+    from app.image_workflows import isolated, canvas
+    if isolated(settings.get('skill')):
+        return canvas(settings['skill'])
     return {'listing': '2000x2000', 'a_plus': '1464x600'}.get(project_image_type(settings), 'default')
 
 

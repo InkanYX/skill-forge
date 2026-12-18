@@ -35,7 +35,9 @@ def complete_brief(content):
             'scene_and_props':'自然庭院下午环境，人物和家具仅为布景不暗示包含。',
             'layout_and_mobile':'左右保留安全边距，手机独立改为上下排版而非裁切横图。',
             'acceptance':'P0检查立柱数量与真实颜色；P1检查文案可读，优先修复结构漂移。',
-            'reference_roles':[{'material_id':item,'role':'product','usage':'仅用于核对本图产品真实身份与结构。'} for item in shot.get('reference_ids',[])]}
+            'reference_roles':[{'material_id':item,'role':'product','usage':'仅用于核对本图产品真实身份与结构。'} for item in shot.get('reference_ids',[])],
+            'reference_coverage':[{'feature':'完整产品轮廓与实际结构','kind':'identity','handling':'depict','sources':[{'material_id':ref} for ref in shot.get('reference_ids',[])],
+                                   'note':'依据产品原件核对完整轮廓与部件位置。'}] if shot.get('reference_ids') else []}
     return value
 
 

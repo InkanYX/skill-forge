@@ -1,0 +1,112 @@
+{
+  "repository": "liangdabiao/ecom-details-image",
+  "commit": "fb502cca8d7bf06b8dd110be505986a24d4ebf0d",
+  "skill_root": ".",
+  "policy": "Upstream documents preserved; execution uses the configured Skill Forge image provider.",
+  "files": [
+    {
+      "path": "SKILL.md",
+      "sha256": "a6e0fbe6748ca5b54c2ededeb262a48894988a3d9f2074e4a2dbaf7124e60c58"
+    },
+    {
+      "path": "references/templates/01-hero-image.json",
+      "sha256": "8cb2d3a042f23ea95b4eae0bbc9ab8631754c35d5c4e0c038c137c46f30f3b62"
+    },
+    {
+      "path": "references/templates/02-lifestyle-scene.json",
+      "sha256": "d2772aaa8729ff9a4d9e72f508e38c6c0b53b30ef279b5ba33aacd0046e9c33f"
+    },
+    {
+      "path": "references/templates/03-flat-lay.json",
+      "sha256": "08ad2ea0a3d02047f960ba4c871621a230e51813f08172e0d7968910ffe5c01c"
+    },
+    {
+      "path": "references/templates/04-detail-macro.json",
+      "sha256": "0ae3b9f2a7b2daa38d29aae618c51538f2d8fe583c316eba458c0d64ca033653"
+    },
+    {
+      "path": "references/templates/05-poster-banner.json",
+      "sha256": "610d0dafd3e13e02b3099db0fe0f97965c5099ca646c6b656f583d66695b375c"
+    },
+    {
+      "path": "references/templates/06-social-media.json",
+      "sha256": "873b64c0c8cea8a6a939a1b0c54379788505b397a4193d6754fb123e72dca894"
+    },
+    {
+      "path": "references/templates/07-ugc-style.json",
+      "sha256": "61e378a82034a5d6559a72279af6336bfb9ef112bb831b0f051d55e0ded0f774"
+    },
+    {
+      "path": "references/templates/08-model-showcase.json",
+      "sha256": "810d376c3a7dbdf7fd919f16c104481bc34fd0d7a61cc1994da167cdeeef936e"
+    },
+    {
+      "path": "references/templates/09-before-after.json",
+      "sha256": "bd72c4b2c63bab5b093ee63c950c18c19839ad83e3f777acd73b4c2142ce8f4e"
+    },
+    {
+      "path": "references/templates/10-packaging.json",
+      "sha256": "662b2eec9d01839e72806ae11669fa070862b61b838cfdb436a5935469fda66a"
+    },
+    {
+      "path": "references/templates/11-infographic.json",
+      "sha256": "9f8f6d2e871fd1d6ff8b5a5bfdb6c5203d5c6cbb069c4e317dc98aae19c149bd"
+    },
+    {
+      "path": "references/templates/12-creative-concept.json",
+      "sha256": "536239f6a82b777030ed18a6459f03d75feb8ef559166ddf8f4acbb7436d8ff3"
+    },
+    {
+      "path": "references/templates/13-size-spec.json",
+      "sha256": "7b71d88b389dbb769b837125d83a07078096e2d13574bd428d7adbe16a34a420"
+    },
+    {
+      "path": "references/templates/14-multi-product.json",
+      "sha256": "e737a2e74f8581b8577a7f7a4111a9d378ce7f2a7197ad51ca1f12fdabb05b2d"
+    },
+    {
+      "path": "references/templates/15-livestream.json",
+      "sha256": "daf659fba18d0e2f6b7e1e4177e2d925097c6b20b7834567aba5b636f9044e6f"
+    },
+    {
+      "path": "references/templates/16-try-on-virtual.json",
+      "sha256": "dfc83281104dd60f02771665a96ce03e01ab239095b9437111b8b5ee6eae05f3"
+    },
+    {
+      "path": "references/templates/17-exploded-view.json",
+      "sha256": "8935d5c04a538873d54287dd92e21c628a525580386e3aad2cbff6a1385ee6dc"
+    },
+    {
+      "path": "references/templates/18-ghost-mannequin.json",
+      "sha256": "e73d32e63537d97d51ab540088989a8ead3c82ed5748a5dae080e66bb0188ce6"
+    },
+    {
+      "path": "references/templates/19-multi-angle-grid.json",
+      "sha256": "14f9012adfa4b0a0c3441f0f2d6b227396e050af2ffa91c0eac27508bb9ff50b"
+    },
+    {
+      "path": "references/templates/20-magazine-editorial.json",
+      "sha256": "00e50c51ae259c90ec5f872738fd413455e45a0eb68ae4e60532a7e60fc5c47e"
+    },
+    {
+      "path": "references/templates/21-seasonal-campaign.json",
+      "sha256": "eef6ee7796fa5ecf8c520b2db253b31b4d3f51a91d557ab00ae4b28c788280a8"
+    },
+    {
+      "path": "references/templates/22-luxury-atmospherics.json",
+      "sha256": "dc8e435dc4c21be89a0e4e8f26fce3853d07700a26521afadb5166de4f6da72e"
+    },
+    {
+      "path": "references/templates/23-device-mockup.json",
+      "sha256": "7929557fa53c02fb8b975a65da0cab4b76081d0ddf4c6fb7f9d7869be6ec51c9"
+    },
+    {
+      "path": "references/templates/24-storefront.json",
+      "sha256": "bb95fc8d391d850b719ba990d206ba4b34b7eace46e1e84d4c8bc311d118d6dd"
+    },
+    {
+      "path": "references/templates/25-sports-campaign.json",
+      "sha256": "80dfda893bde1439d94a30776e712dc98e3821ba19f1e1271c057e6ba20be253"
+    }
+  ]
+}

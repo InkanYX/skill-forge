@@ -41,6 +41,44 @@ def test_response_design_check_is_bounded(setup, tmp_path):
     assert len(calls)==3
 
 
+def test_material_and_response_repairs_have_separate_budgets(setup, tmp_path):
+    engine,directory,_,snapshot=imported(setup)
+    calls=[]
+    def provider(messages,tools):
+        calls.append(messages)
+        return {'content':json.dumps({'complete':len(calls)>=6})}
+    reply,trace=plan_with_skills(engine,directory,tmp_path/'separate-budgets',snapshot,'使用技能。',{},provider,
+        completion_check=lambda: '继续读取未读资料' if len(calls)<4 else None,
+        completion_progress=lambda:len(calls),completion_limit=5,
+        response_check=lambda text:None if json.loads(text)['complete'] else '请修复卖点格式',
+        response_label='产品卖点')
+    assert json.loads(reply)['complete']
+    assert trace['material_continuations']==3 and trace['response_continuations']==2
+
+
+def test_material_stagnation_stops_even_with_large_budget_and_response_check(setup, tmp_path):
+    engine,directory,_,snapshot=imported(setup)
+    calls=[]
+    def provider(messages,tools):
+        calls.append(messages)
+        return {'content':'{}'}
+    with pytest.raises(GenerationError,match='产品资料补读未完成') as failure:
+        plan_with_skills(engine,directory,tmp_path/'stagnant',snapshot,'使用技能。',{},provider,
+            completion_check=lambda:'内部补读工具指令',completion_progress=lambda:0,completion_limit=14,
+            completion_summary=lambda:'已读 0/50 份。',response_check=lambda text:'格式无效')
+    assert len(calls)==3
+    assert '内部补读工具指令' not in str(failure.value)
+    assert '逐张设计' not in str(failure.value)
+
+
+def test_analysis_format_failure_uses_analysis_label(setup, tmp_path):
+    engine,directory,_,snapshot=imported(setup)
+    with pytest.raises(GenerationError,match='产品卖点补全两轮') as failure:
+        plan_with_skills(engine,directory,tmp_path/'analysis-format',snapshot,'使用技能。',{},
+            lambda messages,tools:{'content':'{}'},response_check=lambda text:'缺少候选卖点',response_label='产品卖点')
+    assert '逐张设计' not in str(failure.value)
+
+
 def imported(setup):
     engine, directory = setup
     data = archive({

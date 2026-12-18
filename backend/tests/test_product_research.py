@@ -221,7 +221,9 @@ def test_research_cache_balanced_sampling_and_explicit_refresh(project_setup, fa
     assert len(calls) == 4 and first['planned_calls'] == 4
     reviews = [arguments for name, arguments in calls if name == 'asin.review.list']
     assert [item['star'] for item in reviews] == [[1, 2, 3], [4, 5]]
-    assert sum(item['limit'] for item in reviews) == 40
+    assert sum(item['size'] for item in reviews) == 40
+    assert all(item['page'] == 1 and item['sortField'] == 'LIKES' and item['sortOrder'] == 'DESC' for item in reviews)
+    assert all('limit' not in item and 'sort' not in item for item in reviews)
     assert 'private-buyer' not in json.dumps(first) and 'private@example.com' not in json.dumps(first)
     assert any(source['data'].get('data', {}).get('collectionStatus') == 'complete'
                for source in first['sources'] if source['tool'] == 'asin.review.list')
@@ -272,6 +274,66 @@ def test_unsupported_claims_and_invented_citations_cannot_be_promoted():
     content = validate_ranked_points({'ranked_selling_points': [point]}, [{'id': 'actual'}], '', {'reviews': []})
     assert content['ranked_selling_points'][0]['priority'] == 'VERIFY'
     assert point['material_ids'] == [] and point['review_ids'] == []
+
+
+@pytest.mark.parametrize('auto_rank', [False, True])
+def test_all_pending_candidates_keep_valid_summary_without_promoting_claims(auto_rank):
+    from app.creation_projects import Analysis
+    content = Analysis.model_validate({'facts': '已读取产品资料', 'selling_points': '候选卖点',
+        'ranked_selling_points': [{'id': 'shade', 'title': '遮阳空间',
+            'product_evidence': '产品图显示棚顶', 'material_ids': ['actual']},
+            {'id': 'snow', 'title': '雪载能力', 'priority': 'P1',
+             'product_evidence': '暂无本产品测试', 'material_ids': ['foreign']}]}).model_dump(exclude_none=True)
+    validate_ranked_points(content, [{'id': 'actual'}], '', None, auto_rank=auto_rank)
+    # Regression: all VERIFY used to erase selling_points and fail the next save.
+    Analysis.model_validate(content)
+    assert '待核实' in content['selling_points']
+    assert '[VERIFY] 遮阳空间' in content['selling_points']
+    assert '[VERIFY] 雪载能力' in content['selling_points']
+    assert all(point['priority'] == 'VERIFY' for point in content['ranked_selling_points'])
+    assert content['ranked_selling_points'][0]['product_evidence'] == '产品图显示棚顶'
+    assert content['ranked_selling_points'][0]['material_ids'] == ['actual']
+    validate_ranked_points(content, [{'id': 'actual'}], '', None, auto_rank=auto_rank)
+    Analysis.model_validate(content)
+
+
+def test_pending_candidate_not_in_enabled_summary():
+    from app.product_research import RankedSellingPoint
+    points = [RankedSellingPoint(id='shade', title='遮阳空间', priority='P2',
+                product_evidence='说明有棚顶', material_ids=['actual']).model_dump(),
+              RankedSellingPoint(id='snow', title='未经核实雪载能力').model_dump()]
+    content = validate_ranked_points({'ranked_selling_points': points}, [{'id': 'actual'}], '', None, auto_rank=True)
+    assert content['selling_points'] == '1. [P2] 遮阳空间'
+    assert content['ranked_selling_points'][1]['priority'] == 'VERIFY'
+
+
+def test_material_analysis_with_omitted_priorities_survives_planning_and_document_save(project_setup, monkeypatch):
+    client, store, engine, _, project = project_setup
+    request_id = str(uuid4())
+    assert client.post('/api/creation-projects/' + project['id'] + '/stages/analysis', json={
+        'revision': project['revision'], 'request_id': request_id}).status_code == 202
+    with Session(engine) as session:
+        payload = json.loads(session.get(CreationExecution, request_id).input)
+    payload['analysis_phase'] = 'materials'
+    def agent(engine, storage, directory, snapshot, instructions, brief, provider, **kwargs):
+        assert 'priority' in brief['output_schema']['$defs']['RankedSellingPoint']['required']
+        response = json.dumps({'facts': '用户说明有棚顶', 'selling_points': '遮阳候选',
+            'ranked_selling_points': [{'id': 'shade', 'title': '遮阳空间',
+                'product_evidence': '用户说明有棚顶', 'uses_product_description': True}]})
+        assert kwargs['response_check'](response) is None
+        return response, {}
+    monkeypatch.setattr('app.skill_agent.plan_with_skills', agent)
+    result, _ = run_planning(store, request_id, project['id'], payload, 'analysis')
+    from app.creation_projects import validate_document, save_document
+    from app.database import CreationProject
+    with Session(engine) as session, session.begin():
+        row = session.get(CreationProject, project['id'])
+        data = json.loads(row.content)
+        parsed = validate_document('analysis', result, session, data, project['id'], analysis_report=None)
+        document = save_document(session, row, data, 'analysis', parsed)
+        assert document.confirmed_at is None
+        assert '[VERIFY] 遮阳空间' in parsed['selling_points']
+        assert parsed['ranked_selling_points'][0]['priority'] == 'VERIFY'
 
 
 def test_research_settings_analysis_snapshot_and_failed_planner_resume(project_setup, fake_client, monkeypatch):

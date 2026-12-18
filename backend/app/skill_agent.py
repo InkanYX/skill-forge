@@ -43,10 +43,12 @@ class ProviderModel(BaseChatModel):
     """No credentials in serializable model fields, checkpoints, or traces."""
     _invoke_provider: Any = PrivateAttr()
     _calls: int = PrivateAttr(default=0)
+    _max_calls: int = PrivateAttr(default=MAX_CALLS)
 
-    def __init__(self, invoke_provider):
+    def __init__(self, invoke_provider, max_calls=MAX_CALLS):
         super().__init__()
         self._invoke_provider = invoke_provider
+        self._max_calls = max_calls
 
     @property
     def _llm_type(self):
@@ -57,7 +59,7 @@ class ProviderModel(BaseChatModel):
 
     def _generate(self, messages, stop=None, run_manager=None, **kwargs):
         self._calls += 1
-        if self._calls > MAX_CALLS:
+        if self._calls > self._max_calls:
             raise GenerationError('技能读取达到执行上限，未提交图片请求。')
         reply = self._invoke_provider(convert_to_openai_messages(messages), kwargs.get('tools'))
         calls = []
@@ -208,7 +210,9 @@ def mount_skills(engine, storage: Path, workspace: Path, snapshot: dict):
 
 
 def plan_with_skills(engine, storage, directory, snapshot, instructions, brief, provider, extra_tools=None,
-                     completion_check=None, response_check=None, response_transform=None):
+                     completion_check=None, response_check=None, response_transform=None,
+                     completion_progress=None, completion_limit=MAX_COMPLETION_CONTINUATIONS,
+                     completion_summary=None, response_label='逐张设计方案', max_calls=MAX_CALLS):
     from app.creation_skills import refresh_builtin_snapshot
     from app.task_skill_configuration import CURRENT_SKILL_RULES
     snapshot = refresh_builtin_snapshot(engine, storage, None, snapshot)
@@ -232,20 +236,23 @@ def plan_with_skills(engine, storage, directory, snapshot, instructions, brief, 
             if entry is None:
                 raise GenerationError('指定技能无法加载，未提交图片请求。')
             backend.note(entry, entries[entry]['content'], method='pinned')
-        agent = create_agent(model=ProviderModel(provider), system_prompt=instructions, tools=extra_tools or [],
+        agent = create_agent(model=ProviderModel(provider, max_calls=max_calls), system_prompt=instructions, tools=extra_tools or [],
             middleware=[FilesystemMiddleware(backend=backend, tools=['ls', 'read_file', 'glob', 'grep'],
                                              tool_token_limit_before_evict=None, human_message_token_limit_before_evict=None),
                         SkillsMiddleware(backend=backend, sources=['/skills/'])])
         result = None
         completed = False
         continuations = 0
+        material_continuations = response_continuations = stagnant_rounds = 0
+        previous_progress = None
         try:
             with tracing_context(enabled=False):
                 state = {'messages': [{'role': 'user', 'content': json.dumps(brief, ensure_ascii=False)}],
                          'pinned_skills': [aliases[item] for item in pinned]}
                 while True:
-                    result = agent.invoke(state, {'recursion_limit': MAX_CALLS * 2 + 4})
+                    result = agent.invoke(state, {'recursion_limit': max_calls * 2 + 4})
                     missing = completion_check() if completion_check is not None else None
+                    missing_materials = bool(missing)
                     original_response = result['messages'][-1].content
                     if not missing and response_check is not None:
                         if response_transform is not None:
@@ -257,12 +264,21 @@ def plan_with_skills(engine, storage, directory, snapshot, instructions, brief, 
                     draft = result['messages'][-1].content
                     (directory / f'planning-draft-{continuations + 1}.json').write_text(
                         json.dumps({'response': original_response, 'normalized_response': draft, 'coverage': missing}, ensure_ascii=False, indent=2), encoding='utf-8')
-                    if continuations >= MAX_COMPLETION_CONTINUATIONS:
-                        if response_check is not None:
+                    if missing_materials:
+                        if completion_progress is not None:
+                            progress = completion_progress()
+                            stagnant_rounds = stagnant_rounds + 1 if previous_progress is not None and progress <= previous_progress else 0
+                            previous_progress = progress
+                        if material_continuations >= completion_limit or stagnant_rounds >= 2:
+                            summary = completion_summary() if completion_summary is not None else missing
+                            raise GenerationError('产品资料补读未完成，未提交分析结果；已保留分析草稿和读取记录。' + summary)
+                        material_continuations += 1
+                    else:
+                        if response_continuations >= MAX_COMPLETION_CONTINUATIONS:
                             if missing.startswith('JSON 语法错误'):
-                                raise GenerationError('图需返回的 JSON 连续修复后仍存在语法错误；已保留原始草稿，尚未通过内容检查。' + missing)
-                            raise GenerationError('逐张设计方案补全两轮后仍未通过检查；已保留草稿。' + missing)
-                        raise GenerationError('产品资料补读两轮后仍未读齐，未提交分析结果；已保留分析草稿和读取记录。' + missing)
+                                raise GenerationError(response_label + '返回的 JSON 连续修复后仍存在语法错误；已保留原始草稿，尚未通过内容检查。' + missing)
+                            raise GenerationError(response_label + '补全两轮后仍未通过检查；已保留草稿。' + missing)
+                        response_continuations += 1
                     continuations += 1
                     state = {'messages': [*result['messages'], {'role': 'user', 'content': missing}],
                              'pinned_skills': [aliases[item] for item in pinned]}
@@ -284,13 +300,15 @@ def plan_with_skills(engine, storage, directory, snapshot, instructions, brief, 
                     for item in entries.values() if item['skill_id'] in used_ids]
             completed = True
             return final, {'used_skills': used, 'files': backend.reads, 'planning_method': 'deepagents',
-                           'completion_continuations': continuations}
+                           'completion_continuations': continuations, 'material_continuations': material_continuations,
+                           'response_continuations': response_continuations}
         except GraphRecursionError:
             raise GenerationError('技能读取达到步数上限，未提交图片请求。') from None
         finally:
             trace = {'engine': 'deepagents', 'files': backend.reads,
                      'used_skills': [{k: v for k, v in item.items() if k not in ('content', 'alias', 'source_root', 'source_entry', 'required_context')}
                                      for item in entries.values() if any(r.get('skill_id') == item['skill_id'] for r in backend.reads)],
-                     'completed': completed, 'completion_continuations': continuations}
+                     'completed': completed, 'completion_continuations': continuations,
+                     'material_continuations': material_continuations, 'response_continuations': response_continuations}
             (directory / 'skill-read-log.json').write_text(json.dumps(trace, ensure_ascii=False, indent=2), encoding='utf-8')
             (directory / 'skill-context.md').write_text('\n'.join(backend.contexts), encoding='utf-8')

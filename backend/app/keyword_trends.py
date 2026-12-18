@@ -17,7 +17,8 @@ from app.market_insights import XiyouClient, sanitize, xiyou_key
 from app.sellersprite import ResearchError, SellerSpriteClient
 
 TOOLS = {'info': 'get_asin_info_trends', 'bsr': 'get_asin_bsr_trends', 'ads': 'get_asin_ad_change_trends',
-         'listing': 'get_asin_info_change_trends'}
+         'listing': 'get_asin_info_change_trends', 'traffic_summary': 'get_asin_traffic',
+         'traffic': 'get_asin_traffic_trends', 'keyword_counts': 'get_asin_keyword_count_trends'}
 
 
 class KeywordTrend(Base):
@@ -51,7 +52,7 @@ class TrendClient(XiyouClient):
 class TrendInput(BaseModel):
     model_config = ConfigDict(extra='forbid')
     request_id: UUID
-    kind: Literal['info', 'bsr', 'ads', 'listing']
+    kind: Literal['info', 'bsr', 'ads', 'listing', 'traffic_summary', 'traffic', 'keyword_counts']
     keyword: str = Field(default='', max_length=500)
     start_date: date
     end_date: date
@@ -65,6 +66,9 @@ class TrendInput(BaseModel):
             raise ValueError('请选择先后顺序正确、跨度不超过93天的日期范围。')
         if self.end_date > datetime.now(timezone.utc).date():
             raise ValueError('不能查询未来日期。')
+        if self.kind == 'traffic_summary':
+            # This endpoint is always current 7 days; never label it as a historical range.
+            self.start_date = self.end_date = datetime.now(timezone.utc).date()
         return self
 
 
@@ -94,6 +98,10 @@ def validate_result(result, parameters):
         if status in (401, 403):
             raise ResearchError('西柚鉴权或权限被拒绝，请联系管理员。', auth=True)
         raise ResearchError('西柚未返回有效趋势，请检查来源权限、额度和数据覆盖；不会自动重发。', uncertain=True)
+    if parameters['kind'] in ('traffic_summary', 'traffic', 'keyword_counts'):
+        from app.keyword_traffic import validate_traffic_result
+        validate_traffic_result(data, parameters)
+        return
     if data.get('asin') != parameters['asin'] or data.get('country') != parameters['country'] or not isinstance(data.get('trends'), list):
         raise ResearchError('西柚返回对象或趋势格式与请求不符，结果及扣费待确认。', uncertain=True)
     if parameters['kind'] == 'rank' and data.get('searchTerm') != parameters['keyword']:
@@ -147,9 +155,18 @@ def process_trend_one(engine, client_type=TrendClient):
         with client_type() as client:
             reserve_attempt(engine, owner, 'research', identifier)
             args = {key: parameters[key] for key in ('asin', 'country', 'start_date', 'end_date')}
+            if parameters['kind'] in ('traffic_summary', 'keyword_counts'):
+                args['asins'] = [args.pop('asin')]
+            if parameters['kind'] == 'traffic_summary':
+                args.pop('start_date'); args.pop('end_date')
             if parameters['kind'] == 'rank': args['keyword'] = parameters['keyword']
             args['user_task'] = f"查看ASIN {parameters['asin']}，站点{parameters['country']}，{parameters['start_date']}至{parameters['end_date']}的综合趋势，包括动作、价格变化和活动，体现在同一个图表中。"
-            args['intent_summary'] = {'info':'获取每日价格和优惠活动', 'bsr':'获取各类目每日BSR', 'ads':'获取新增广告观测记录', 'listing':'获取主图和标题变更'}[parameters['kind']]
+            if parameters['kind'] in ('traffic_summary', 'traffic', 'keyword_counts'):
+                args['user_task'] = '关键词排名那里能不能加上西柚页面类似于截图这种流量得分和结构，还有其他的一些内容吗'
+            args['intent_summary'] = {'info':'获取每日价格和优惠活动', 'bsr':'获取各类目每日BSR', 'ads':'获取新增广告观测记录', 'listing':'获取主图和标题变更',
+                'traffic_summary':'获取当前ASIN近7天流量得分、环比和自然广告词数',
+                'traffic':'获取指定日期范围每日流量得分及展示位拆解',
+                'keyword_counts':'获取指定日期范围头腰尾词和自然获流率分档词数'}[parameters['kind']]
             result = sanitize(client.call(TOOLS[parameters['kind']], args))
         validate_result(result, parameters)
         status, error = 'succeeded', ''

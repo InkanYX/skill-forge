@@ -179,7 +179,8 @@ def market_advice(store, payload, result, report):
         RESEARCH_INSTRUCTIONS + '\n产品资料已在独立阶段实际读取，product_analysis 为已保存的提炼结论，不能再要求上传或重新读取原件。'
         '评论已逐批分类并由后端统计，本轮只写市场总结和展示建议，不重新统计、不修改事实、标题和产品证据。'
         'points 必须包含全部候选 id，不能新增或删除。priority 使用 P1/P2/P3/VERIFY；证据不足者仍为 VERIFY。'
-        '按已给定的关注度顺序组织建议，同等关注度结合痛点、决策影响和差异化，明确自家负面风险。',
+        '按已给定的关注度顺序组织建议，同等关注度结合痛点、决策影响和差异化，明确自家负面风险。'
+        '若来源尚未完成，仅基于实际获得的评论给出阶段性建议，不得宣称覆盖全部商品或评论，未获取不代表没有相关需求。',
         {'product_analysis': {'facts': result['facts'], 'questions': result['questions']},
          'points': [{key: point[key] for key in ('id', 'title', 'priority', 'product_evidence', 'review_metrics')}
                     for point in result['ranked_selling_points']],
@@ -199,6 +200,12 @@ def market_advice(store, payload, result, report):
         point.update({key: value for key, value in item.items() if key != 'id'})
         point['expression_limits'] = (limits + '\n' + point['expression_limits']).strip()[:1500]
     result['market_summary'] = advice['market_summary']
+    if report.get('status') == 'partial':
+        incomplete = list(dict.fromkeys(str(source.get('arguments', {}).get('asin') or '商品资料')
+            for source in report.get('sources', []) if source.get('status') != 'succeeded'))
+        scope = '、'.join(incomplete) or '部分调研来源'
+        result['market_summary'] = (f'【阶段性分析】基于当前已获取的 {len(report["reviews"])} 条去重评论；'
+            f'{scope} 尚未完成，当前排序仅代表已有样本，补齐后可更新。\n\n' + result['market_summary'])[:16000]
     result['research_snapshot'] = report
     validate_ranked_points(result, payload['materials'], payload['settings']['goal'], report, auto_rank=True)
     return result
@@ -215,13 +222,16 @@ def run_analysis_pipeline(store, execution_id, project_id, payload):
         checkpoint = {'version': VERSION, 'signature': signature(payload), 'instruction': payload['instruction'],
             'phase': 'materials', 'status': 'running', 'document_id': data.get('active', {}).get('analysis'),
             'completed_batches': 0, 'total_batches': 0, 'batches': []}
+        if payload.get('retry_research'):
+            checkpoint.update(base=copy.deepcopy(payload['current_draft']),
+                              material_trace={'reused_analysis_document': payload['source_documents']['analysis']}, phase='research')
     checkpoint.update(status='running', error='', execution_id=execution_id)
     persist(store, execution_id, project_id, checkpoint)
     try:
         if not checkpoint.get('base'):
             base_payload = {**payload, 'analysis_phase': 'materials'}
             base_payload.pop('market_research', None)
-            base_payload['instruction'] += '\n本阶段只读取产品资料并提炼结构化候选卖点池，每项提供稳定 id、title、product_evidence、material_ids、uses_product_description；不得做市场评论分析。'
+            base_payload['instruction'] += '\n本阶段只读取产品资料并提炼结构化候选卖点池，每项提供稳定 id、title、priority、product_evidence、material_ids、uses_product_description；依据本产品资料填写初步优先级 P1/P2/P3，证据不足才用 VERIFY。尚未查询评论不等于产品依据不足，不得把全部候选默认标记为 VERIFY；不得做市场评论分析。'
             base, trace = run_planning(store, execution_id, project_id, base_payload, 'analysis')
             if not base.get('ranked_selling_points'):
                 raise GenerationError('产品资料结论已返回但缺少结构化卖点，尚未开始评论分析。')
@@ -239,16 +249,23 @@ def run_analysis_pipeline(store, execution_id, project_id, payload):
         # A resumed pipeline never forces a refresh, even if the original run requested one.
         report = checkpoint.get('report')
         research_signature = digest(payload['research_settings'])
-        if not report or checkpoint.get('research_signature') != research_signature:
+        if not report or checkpoint.get('research_signature') != research_signature or report.get('status') == 'partial':
+            previous_reviews = (report or {}).get('reviews', [])
             report = collect_research(store, execution_id, project_id, payload['research_settings'],
                 payload.get('refresh_research', False) and not payload.get('resume_analysis'))
-            checkpoint.update(report=report, research_signature=research_signature, batches=[], completed_batches=0)
+            if digest(previous_reviews) != digest(report['reviews']):
+                checkpoint.update(batches=[], completed_batches=0)
+            checkpoint.update(report=report, research_signature=research_signature)
             with Session(store.engine) as session, session.begin():
                 row = session.get(CreationProject, project_id, with_for_update=True)
                 data = json.loads(row.content)
                 data['market_research'] = report
                 touch(row, data)
         payload['market_research'] = report  # Also binds final document validation to the actual snapshot.
+        if report.get('status') == 'partial' and not report.get('reviews'):
+            message = ('评论仍在卖家精灵采集中，请稍后点击“继续获取评论”。' if report.get('reviews_pending') else
+                       '部分市场查询失败，尚未完成评论调研。' + ' '.join(dict.fromkeys(report.get('warnings', [])[:2])))
+            raise GenerationError(message)
         batches = [report['reviews'][start:start+BATCH_SIZE] for start in range(0, len(report['reviews']), BATCH_SIZE)]
         checkpoint['total_batches'] = len(batches)
         persist(store, execution_id, project_id, checkpoint, 'reviews')

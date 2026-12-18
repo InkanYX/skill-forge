@@ -8,6 +8,7 @@ from app import material_registry  # Register team material master data.
 from app import sales_analysis  # Register versioned sales report tables.
 from app import inbound_events  # Register authenticated integration inbox.
 from app import category_research  # Category evidence and product adaptation.
+from app import competitor_monitor_models  # Scheduled competitor price/image monitoring.
 
 target_metadata = Base.metadata
 

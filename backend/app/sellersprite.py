@@ -18,6 +18,27 @@ RPC_TOOL_NAMES = {
 }
 ALLOWED_TOOLS = frozenset(RPC_TOOL_NAMES)
 MAX_RESPONSE_BYTES = 6 * 1024 * 1024
+REVIEW_CONTRACT = 2
+
+
+def review_arguments(asin, marketplace, stars, size):
+    return {'marketplace': marketplace, 'asin': asin, 'star': stars, 'page': 1,
+            'size': size, 'sortField': 'LIKES', 'sortOrder': 'DESC'}
+
+
+def business_error(value, tool):
+    """Classify errors without persisting provider bodies, URLs or credentials."""
+    text = json.dumps(value, ensure_ascii=False).lower()
+    auth = any(term in text for term in ('unauthorized', 'forbidden', 'permission', '鉴权', '权限'))
+    if auth:
+        kind, message = 'permission', '卖家精灵评论或数据查询权限被拒绝，请管理员检查公共密钥的工具权限。'
+    elif any(term in text for term in ('quota', 'insufficient', '余额不足', '额度不足', '配额')):
+        kind, message = 'quota', '卖家精灵查询额度不足或受配额限制，请管理员检查服务商额度。'
+    elif any(term in text for term in ('invalid', 'validation', 'unrecognized', 'unknown key', 'additional propert', '参数', '不支持的字段')):
+        kind, message = 'arguments', '卖家精灵查询参数不符合当前接口要求，请更新接口适配。'
+    else:
+        kind, message = 'provider', '卖家精灵业务查询失败，请核对查询条件和服务商状态；未自动重发。'
+    return ResearchError(message, auth=auth, diagnostic={'phase': 'query', 'error_type': kind, 'tool': tool})
 
 
 class ResearchError(Exception):
@@ -65,6 +86,7 @@ def _decode(response, expected_id=None, partial=False):
 class SellerSpriteClient(AbstractContextManager):
     endpoint = ENDPOINT
     allowed_tools = ALLOWED_TOOLS
+    rpc_tool_names = RPC_TOOL_NAMES
     def __init__(self, key=None, transport=None):
         key = key if key is not None else shared_key()
         if not key:
@@ -142,7 +164,7 @@ class SellerSpriteClient(AbstractContextManager):
             diagnostic = {'phase': phase, 'http_status': status, 'rpc_code': code,
                           'elapsed_seconds': round(time.monotonic() - started, 2)}
             tool = payload.get('params', {}).get('name')
-            if tool in RPC_TOOL_NAMES.values():
+            if tool in self.rpc_tool_names.values():
                 diagnostic['tool'] = tool
             raise ResearchError(message, auth=auth,
                                 uncertain=business and not auth and code not in (-32600, -32601, -32602),
@@ -166,11 +188,9 @@ class SellerSpriteClient(AbstractContextManager):
             raise ResearchError('此调研工具未启用。')
         self.sequence += 1
         result = self._post({'jsonrpc': '2.0', 'id': self.sequence, 'method': 'tools/call',
-                             'params': {'name': RPC_TOOL_NAMES.get(name, name), 'arguments': arguments}})
+                             'params': {'name': self.rpc_tool_names.get(name, name), 'arguments': arguments}})
         if result.get('isError'):
-            error_text = str(result.get('content', '')).lower()
-            auth = any(term in error_text for term in ('401', '403', 'unauthorized', 'forbidden', 'permission', '鉴权', '权限'))
-            raise ResearchError('卖家精灵查询未完成，请核对 ASIN、站点和账号额度；未自动重试。', auth=auth)
+            raise business_error(result, self.rpc_tool_names.get(name, name))
         if isinstance(result.get('structuredContent'), (dict, list)):
             data = result['structuredContent']
         else:
@@ -180,8 +200,11 @@ class SellerSpriteClient(AbstractContextManager):
             except ValueError:
                 raise ResearchError('卖家精灵未返回可分析的数据，未自动重试。', uncertain=True) from None
         if isinstance(data, dict) and (data.get('success') is False or data.get('code') in (401, 403, '401', '403')):
-            raise ResearchError('卖家精灵业务查询未成功，请检查权限、额度及查询条件。',
-                                auth=data.get('code') in (401, 403, '401', '403'))
+            error = business_error(data, self.rpc_tool_names.get(name, name))
+            if data.get('code') in (401, 403, '401', '403'):
+                error = ResearchError('卖家精灵鉴权或权限被拒绝，请检查公共密钥和工具权限。', auth=True,
+                                      diagnostic={'phase': 'query', 'error_type': 'permission', 'tool': name})
+            raise error
         return data
 
     def __exit__(self, *args):

@@ -91,8 +91,8 @@ export default function InlineImageRevision({source, open, onClose, onDisplay, r
         <label>生图模型<select required value={modelId} onChange={event=>setModelId(event.target.value)}><option value="">选择已配置模型</option>{models.map(item=><option key={item.id} value={item.id}>{item.model_name}</option>)}</select></label>
         <label>本次修改要求<textarea autoFocus required maxLength={8000} rows={4} value={instruction} onChange={event=>setInstruction(event.target.value)} placeholder="描述哪里有误、需要如何调整，以及需要保留的内容。"/></label>
         <RevisionSkillPicker choice={revisionSkill} inherited={selected.execution_profile?.skill_workflow?.primary}/>
-        <label className="revision-material-option"><input type="checkbox" checked={readUploadedMaterials} onChange={event=>setReadUploadedMaterials(event.target.checked)}/>读取已上传的产品资料</label>
-        <small>默认不读取。勾选后可按需查看说明书、规格书和产品图片，可能增加分析时间与模型用量。</small>
+        <label className="revision-material-option"><input type="checkbox" checked={readUploadedMaterials} onChange={event=>setReadUploadedMaterials(event.target.checked)}/>读取并按需选用产品资料</label>
+        <small>可选用已上传图片作为实际作图参考。需要将原图直接放入画面时，请说明文件名和位置；原图合成保留素材背景，不自动抠图。选用记录可在修改分析中查看。</small>
       </fieldset>
       {model&&!model.has_api_key&&<p className="feedback feedback-warning">请先在模型配置中填写 API Key。</p>}
       {selected.status!=='succeeded'&&<p>当前选择的修改尚未成功，可切回原图或已完成的修改继续编辑；失败任务可使用上方重试入口。</p>}

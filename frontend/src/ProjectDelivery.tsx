@@ -2,6 +2,7 @@ import { createRequestId } from './requestId';
 import { useEffect, useRef, useState } from 'react';
 import { projectRequest, type Project } from './creationProjectApi';
 import { formatTaskTime } from './imageTaskApi';
+import {isEcomSingle} from './projectProgress.mjs';
 import type { WorkflowCase } from './workflowCaseApi';
 import './image-export.css';
 
@@ -31,7 +32,7 @@ export default function ProjectDelivery({project,model}:{project:Project;model:s
   const [sourcePreviews,setSourcePreviews]=useState<{scope:string;items:{original_id:string;preview_url:string}[]}>({scope:'',items:[]});
   useEffect(()=>{if(!selected)return;let active=true;projectRequest<{items:{original_id:string;preview_url:string}[]}>('/'+project.id+'/recolor-source?batch_id='+encodeURIComponent(selected.execution_id)).then(value=>{if(active)setSourcePreviews({scope,items:value.items});}).catch(()=>{/* Original previews remain available; conversion resolves final edits on the server. */});return()=>{active=false;};},[project.id,project.revision,selected?.execution_id,scope]);
   function chooseImage(id:string,checked:boolean){setConfirmMobile(false);setSelection({scope,excluded:checked?excluded.filter(value=>value!==id):[...new Set([...excluded,id])]});}
-  const isAPlus=project.settings.learning?.image_type==='a_plus'||project.settings.learning?.image_type!=='listing'&&(desktop.length>0||/a\s*\+|premium\s*a|ebc/i.test(project.settings.goal||''));
+  const isAPlus=!isEcomSingle(project)&&(project.settings.learning?.image_type==='a_plus'||project.settings.learning?.image_type!=='listing'&&(desktop.length>0||/a\s*\+|premium\s*a|ebc/i.test(project.settings.goal||'')));
   const archiveReason=project.can_edit===false?'只有项目作者可以打包案例。':project.busy||project.images.some(i=>['queued','running'].includes(i.status))?'图片或流程仍在执行，完成后即可打包。':!project.images.some(i=>i.status==='succeeded')?'至少成功生成一张图片后可打包案例。':'';
   const canArchive=!archiveReason;
   const locked=!!busy||project.busy||project.can_edit===false;
@@ -59,7 +60,7 @@ export default function ProjectDelivery({project,model}:{project:Project;model:s
   }
   return <section className="guided-card project-delivery" id="project-delivery" tabIndex={-1}><header><div><small>完成之后</small><h3>{isAPlus?'多端适配与案例交付':'案例交付'}</h3></div><a href="#/showcases">浏览完整案例</a></header>
     {error&&<p className="feedback feedback-error" role="alert">{error}</p>}
-    {project.recolor_source&&<p>当前为独立换色套图 · {project.recolor_source.color_name}。<a href={'#/studio?project='+project.recolor_source.project_id}>查看来源套图</a></p>}
+    {project.recolor_source&&<p>当前为独立换色套图 · {project.recolor_source.color_name}。{project.recolor_source.project_id?<a href={'#/studio?project='+project.recolor_source.project_id}>查看来源套图</a>:<span>底图来自自行上传，原件保存在本方案资料中。</span>}</p>}
     {project.mobile_source&&<p>当前为独立手机版方案。<a href={'#/studio?project='+project.mobile_source.project_id}>查看桌面原版</a></p>}
     {project.desktop_source&&<p>当前为独立电脑版方案。<a href={'#/studio?project='+project.desktop_source.project_id}>查看手机原版</a></p>}
     {isAPlus&&<div className="delivery-option"><div><h4>图片转为{targetLabel}</h4><p>选定一版已完成的{sourceLabel}端 A+，默认全选，也可只选择需要适配的图片。逐张以原图和产品资料为参考独立重排，目标{toDesktop?'1464×600（横版）':'1200×900（4:3）'}，保存为独立方案，保留原版。会产生新的图片调用费用。</p></div>

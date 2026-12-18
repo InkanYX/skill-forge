@@ -7,6 +7,10 @@ export function creationLocation(route: string): Omit<ResumePoint, 'updatedAt'> 
   const params = new URLSearchParams(query);
   const id = params.get('project');
   const base = id ? `?project=${encodeURIComponent(id)}` : '';
+  if (path === '#/ecom-single' && id) {
+    const stage = params.get('stage') === 'images' ? 'images' : params.get('stage') === 'prompts' ? 'prompts' : 'brief';
+    return {route:path + base + '&stage=' + stage, title:'单张商品图设计', label:{brief:'单张设计',prompts:'图片提示词',images:'生成与结果'}[stage]};
+  }
   if (path === '#/products' && id) {
     const tab=params.get('tab');
     return { route: path + base + (tab==='materials'||tab==='plans'?'&tab='+tab:''), title: '产品资料', label: tab==='plans'?'该产品的图片策划':'产品资料与卖点' };

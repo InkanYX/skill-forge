@@ -5,6 +5,7 @@ import ModelSettingsPage from './ModelSettingsPage';
 import { useEffect, useRef, useState } from 'react';
 import ImageCreation from './ImageCreation';
 import ProductRecolor from './ProductRecolor';
+import EcomSingle from './EcomSingle';
 import { ProductAnalysisPage, PlanningPage } from './WorkflowPages';
 import ArtworkLibrary from './ArtworkLibrary';
 import ImageRevision from './ImageRevision';
@@ -14,7 +15,9 @@ import WorkflowCases from './WorkflowCases';
 import ExperienceLibrary from './ExperienceLibrary';
 import TeamSharing from './TeamSharing';
 import MarketInsights from './MarketInsights';
+import MarketResearch from './MarketResearch';
 import CategoryResearch from './CategoryResearch';
+import CompetitorMonitor from './CompetitorMonitor';
 import KeywordRankings from './KeywordRankings';
 import MaterialRegistry from './MaterialRegistry';
 import SalesAnalysis from './SalesAnalysis';
@@ -27,12 +30,15 @@ import './workspace-navigation.css';
 const pages = [
   { id: 'workspace', href: '#/', title: '工作台首页' },
   { id: 'market', href: '#/market', title: '市场洞察' },
+  { id: 'market-research', href: '#/market-research', title: '市场研究室' },
+  { id: 'monitor', href: '#/monitor', title: '竞品监控' },
   { id: 'category-research', href: '#/category-research', title: '品类需求调研' },
   { id: 'keywords', href: '#/keywords', title: '关键词排名' },
   { id: 'materials', href: '#/materials', title: '料号管理' },
   { id: 'sales-analysis', href: '#/sales-analysis', title: '销售与广告分析' },
   { id: 'products', href: '#/products', title: '产品资料' },
   { id: 'planning', href: '#/planning', title: '图片策划' },
+  { id: 'ecom-single', href: '#/ecom-single', title: '单张商品图设计' },
   { id: 'studio', href: '#/studio', title: '图片创作' },
   { id: 'recolor', href: '#/recolor', title: '一键换色' },
   { id: 'library', href: '#/library', title: '图片与生成记录' },
@@ -45,13 +51,16 @@ const pages = [
   { id: 'settings', href: '#/settings', title: '个人模型配置' },
 ] as const;
 const navigationGroups = [
-  { id: 'creation', title: '内容创作', ids: ['products', 'planning', 'studio', 'recolor', 'library'] },
-  { id: 'research', title: '市场调研', ids: ['market', 'category-research', 'keywords'] },
+  { id: 'creation', title: '内容创作', ids: ['products', 'planning', 'ecom-single', 'studio', 'recolor', 'library'] },
+  { id: 'research', title: '市场调研', ids: ['market-research', 'market', 'category-research', 'keywords', 'monitor'] },
   { id: 'sales', title: '商品与销售', ids: ['materials','sales-analysis'] },
   { id: 'team', title: '团队资产', ids: ['team', 'showcases', 'learning', 'skills'] },
   { id: 'settings', title: '系统设置', ids: ['settings', 'members', 'admin'] },
 ];
 const navigationIcons: Record<string, string> = {
+  'market-research': 'M3 3v18h18M7 16l4-6 4 3 5-8M16 5h4v4M7 5h4',
+  'ecom-single': 'M4 4h16v16H4ZM7 14l4-4 6 7M15 7h2M16 6v2',
+  monitor: 'M2 12s4-7 10-7 10 7 10 7-4 7-10 7S2 12 2 12ZM12 9a3 3 0 1 0 0 6 3 3 0 0 0 0-6Z',
   recolor: 'M12 3a9 9 0 1 0 0 18h2a2 2 0 0 0 1-4c-2-1-1-3 1-3h2a3 3 0 0 0 3-3 9 9 0 0 0-9-8ZM7 10h.01M10 7h.01M15 7h.01',
   'category-research': 'M4 4h16v12H9l-5 5V4ZM8 8h8M8 12h5',
   'sales-analysis': 'M3 3v18h18M7 16l4-5 4 2 5-8M17 5h3v3',
@@ -93,6 +102,8 @@ function currentRoute() {
 function currentPage() {
   const hash = currentRoute().split('?')[0];
   if (hash === '#/market') return 'market';
+  if (hash === '#/market-research') return 'market-research';
+  if (hash === '#/monitor') return 'monitor';
   if (hash === '#/recolor') return 'recolor';
   if (hash === '#/category-research') return 'category-research';
   if (hash === '#/keywords') return 'keywords';
@@ -101,6 +112,7 @@ function currentPage() {
   if (hash === '#/members') return 'members';
   if (hash === '#/admin') return 'admin';
   if (hash === '#/planning') return 'planning';
+  if (hash === '#/ecom-single') return 'ecom-single';
   if (hash === '#/products') return 'products';
   if (hash === '#/library') return 'library';
   if (hash === '#/showcases') return 'showcases';
@@ -168,10 +180,13 @@ function WorkspaceApp() {
       </aside>
 
       <div className="main-shell">
-        <header className="topbar"><div className="breadcrumb"><span>{activeGroup?.title||'电商运营工作台'}</span><span aria-hidden="true">/</span><strong>{page === 'edit' ? '图片创作 · 继续修改' : pages.find((item) => item.id === page)?.title}</strong></div><div className="account-controls"><span className="account-avatar" aria-hidden="true">{(user.display_name || user.username).slice(0, 1)}</span><span className="account-name">{user.display_name}<small>{user.role==='admin'?'管理员':'成员'}</small></span><button type="button" onClick={changePassword}>修改密码</button><button type="button" onClick={logout}>退出</button></div></header>
+        <header className="topbar"><div className="breadcrumb"><span>{activeGroup?.title||'电商运营工作台'}</span><span aria-hidden="true">/</span><strong>{page === 'edit' ? '图片创作 · 继续修改' : pages.find((item) => item.id === page)?.title}</strong></div><div className="account-controls"><span className="account-avatar" aria-hidden="true">{(user.display_name || user.username).slice(0, 1)}</span><span className="account-name">{user.display_name}<small>{user.role==='admin'?'管理员':'成员'}</small></span>{!user.impersonation&&<button type="button" onClick={changePassword}>修改密码</button>}<button type="button" onClick={logout}>退出</button></div></header>
         <main id="workspace" tabIndex={-1}>
           {page === 'market' && <MarketInsights />}
+          {page === 'market-research' && <MarketResearch route={route} />}
+          {page === 'monitor' && <CompetitorMonitor />}
           {page === 'recolor' && <ProductRecolor />}
+          {page === 'ecom-single' && <EcomSingle route={route} />}
           {page === 'category-research' && <CategoryResearch />}
           {page === 'keywords' && <KeywordRankings route={route} />}
           {page === 'materials' && <MaterialRegistry />}
