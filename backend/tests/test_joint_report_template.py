@@ -99,12 +99,14 @@ def test_missing_evidence_keeps_all_reference_slots_and_never_relabels_asin_kpis
     draft.update(charts=[],tables=[],highlights=[],family_panel=[])
     r = make_report(config,result,draft)
     assert len(r['template_tables']) == 14
-    assert all(t['missing'] for t in r['template_tables'] if t['slot'] != 'sources')
+    assert all(t['missing'] for t in r['template_tables'] if t['slot'] not in ('sources', 'market_concentration'))
+    assert r['sample_brand_coverage']['covered'] == 0
+    assert r['sample_brand_coverage']['selected'] == 3
     assert len(r['template_tables'][-1]['rows']) == len(result['calls'])
     assert all(m['value'] is None for m in r['template_metrics'])
-    assert all(v['index'] is None for v in r['template_overview'])
+    assert all(v['index'] is None for v in r['template_overview'] if v['slot'] != 'brand_share')
     assert r['html'].count('data-visual-slot=') >= 3
-    assert r['html'].count('class="chart-missing"') == 3
+    assert r['html'].count('class="chart-missing"') == 2
     assert '尚未取得同口径聚合证据' in r['html']
 
 

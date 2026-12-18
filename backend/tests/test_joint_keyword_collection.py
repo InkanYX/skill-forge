@@ -90,6 +90,27 @@ def test_attempted_failure_or_uncertain_batch_is_not_automatically_resubmitted()
         assert not any(a[1] == 'keyword_batch_info' for a in proposals(CONFIG, result, evidence_index(CONFIG, result)))
 
 
+def test_missing_keyword_is_disclosed_to_planner_and_report_without_zero_history():
+    from app.joint_collection_context import collection_context
+    from app.joint_report_context import build_dossier
+    from app.joint_source_status import source_gaps
+    result = fixture()
+    result['calls'].append({'id': 'C005', 'provider': 'sellersprite', 'tool': 'keyword_trend',
+        'status': 'failed', 'arguments': {'marketplace': 'US', 'keyword': 'missing keyword'},
+        'response': {'error': {'code': 'NOT_FOUND', 'message': '关键词未被月度统计词库收录'},
+                     'billing': {'chargedUnits': 0}}, 'billing': {'chargedUnits': 0}})
+    gaps = source_gaps(result)
+    assert gaps[0]['error_type'] == 'not_found' and gaps[0]['target'] == 'missing keyword'
+    assert collection_context(result, CONFIG, 'enrichment')['source_gaps'] == gaps
+    assert build_dossier(result, CONFIG)['source_gaps'] == gaps
+    report = make_report(CONFIG, result, draft())
+    assert any('missing keyword' in note and '未收录' in note for note in report['limitations'])
+    history = next(r for r in report['coverage_summary'] if r['slot'] == 'keyword_history')
+    assert 'missing keyword' in history['reason']
+    assert 'missing keyword' not in evidence_index(CONFIG, result)['keywords']
+    assert all('C005#' not in str(chart) for chart in report['charts'])
+
+
 def test_refresh_allows_new_discovery_and_no_data_attempts_without_infinite_retry():
     result = discovered()
     call(result, 'keyword_batch_info', [], {'keywords': ['bicycle shelter']})

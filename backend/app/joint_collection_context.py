@@ -40,6 +40,7 @@ def compact_index(index):
 def collection_context(result, config, phase):
     """Keep query arguments/pagination exact; project only candidate facts."""
     from app.joint_research import safe_data
+    from app.joint_source_status import source_gaps
     calls = result.get('calls', [])
     latest = {c['key']: c['id'] for c in calls if c.get('key') and c.get('status') == 'succeeded'}
     history, candidates = [], []
@@ -104,7 +105,7 @@ def collection_context(result, config, phase):
     facts = take_groups(candidates, 48000) if phase == 'discovery' else []
     # History has no raw responses and never drops exact query arguments. This
     # lets the planner avoid duplicate charges and follow real provider cursors.
-    return safe_data({'query_history': history, 'candidate_facts': facts,
+    return safe_data({'query_history': history, 'source_gaps': source_gaps(result), 'candidate_facts': facts,
         'candidate_records_available': sum(map(len, candidates)), 'candidate_records_sent': len(facts),
         'notice': '这是查询与覆盖摘要，不含完整来源正文；引用候选商品时采用candidate_facts中的真实ref。'
                   '采样未展示的候选仍保留在原始数据中，不可宣称发现已穷尽。'})

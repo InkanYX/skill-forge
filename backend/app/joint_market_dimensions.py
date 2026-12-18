@@ -59,11 +59,12 @@ def proposals(config, result):
     # Refresh reuses successful discovery rows but updates dimensional data once.
     actions = []
     tried = {m for c in calls if c.get('tool') == 'category_trend' for m in c.get('arguments', {}).get('metrics', [])}
-    needed = [m for m in DISTRIBUTIONS if m not in tried and not distributions.get(m)]
+    needed = [m for m in DISTRIBUTIONS if m not in ('price', 'ratingValue') and m not in tried and not distributions.get(m)]
     if needed:
         actions.append(('sellersprite', 'category_trend', {'marketplace': config['marketplace'],
             'categoryId': node['id'], 'metrics': needed, 'topN': 100}))
     for dimension in CONCENTRATIONS:
+        if dimension == 'brand': continue  # selected sample, compiled locally
         if not leaders.get(dimension) and not any(c.get('tool') == 'category_top_list'
                                                  and c['arguments'].get('dimension') == dimension for c in calls):
             actions.append(('sellersprite', 'category_top_list', {'marketplace': config['marketplace'],
@@ -93,10 +94,10 @@ def listing_profiles(config, result):
                 profile = profiles.setdefault(row['asin'], {})
                 for key, fields in {'asin': ('asin',), 'launch': ('availableDate', 'listingDate', 'firstAvailableDate'),
                         'reviews': ('ratings', 'reviews', 'reviewCount', 'ratingsCount'), 'rating': ('rating',),
-                        'price': ('price',), 'brand': ('brand',)}.items():
+                        'price': ('price',), 'brand': ('brand',), 'currency': ('currency',)}.items():
                     source = next((f for f in fields if row.get(f) is not None), None)
                     if source:
-                        value = row[source] if key in ('asin', 'launch', 'brand') else number(row[source])
+                        value = row[source] if key in ('asin', 'launch', 'brand', 'currency') else number(row[source])
                         if key == 'launch':
                             try:
                                 date.fromisoformat(str(value)[:10])
@@ -109,15 +110,17 @@ def listing_profiles(config, result):
 
 def coverage(config, result):
     distributions, leaders = source_rows(config, result)
-    structure = [DISTRIBUTIONS[k] for k in DISTRIBUTIONS if not distributions.get(k)]
-    structure += [CONCENTRATIONS[k]+'集中度' for k in CONCENTRATIONS if not leaders.get(k)]
+    from app.joint_sample_structure import coverage as sample_coverage
+    structure = [DISTRIBUTIONS[k] for k in DISTRIBUTIONS if k not in ('price', 'ratingValue') and not distributions.get(k)]
+    structure += [CONCENTRATIONS[k]+'集中度' for k in CONCENTRATIONS if k != 'brand' and not leaders.get(k)]
+    structure += sample_coverage(config, result)
     profiles = listing_profiles(config, result)
     entry = [a+':'+field for a in result.get('selected_asins', []) for field in ('launch', 'reviews')
              if field not in profiles.get(a, {})]
     if not profiles and not entry:
         entry = ['尚无已选ASIN上架与评分样本']
     return [
-        {'slot': 'market_structure', 'title': '市场结构与集中度', 'missing': structure,
+        {'slot': 'market_structure', 'title': '所选样本价格、评分、品牌与其他类目结构', 'missing': structure,
          'complete': not structure, 'tools': ['category_trend', 'category_top_list']},
         {'slot': 'entry_barriers', 'title': '新品进入与评分积累门槛', 'missing': entry,
          'complete': bool(profiles) and not entry, 'tools': ['asin_detail', 'category_trend'],
@@ -149,6 +152,7 @@ def bind(report, config, result, tables):
                 'series': [{'name': '来源样本', 'points': points}]})
     rows = []
     for metric, buckets in distributions.items():
+        if metric in ('price', 'ratingValue'): continue
         for bucket in buckets:
             label_key = 'label' if bucket.get('label') is not None else 'key'
             rows.append({'dimension': cell(DISTRIBUTIONS[metric], [bucket['_ref']]),
@@ -160,6 +164,7 @@ def bind(report, config, result, tables):
         note='各维度保留来源统计期间和样本范围；没有商品数时不以销量替代，分桶占比按来源分母，不推算全市场。')
     rows = []
     for dimension, items in leaders.items():
+        if dimension == 'brand': continue
         for row in items:
             name_key = next((k for k in ('brand', 'sellerName', 'asin') if row.get(k)), None)
             if name_key is None:

@@ -45,6 +45,7 @@ tables增加slot并严格使用下列key；每张表均返回，缺失字段为n
 ''' + '\n'.join(f'{s[0]}（{s[1]}）：' + ', '.join(f'{k}={label}' for k, label in s[3:]) for s in TABLES if s[0] not in COMPILED_SLOTS) + '''
 market_structure,market_concentration,entry_profiles,entry_barriers,keyword_depth表和图由程序绑定，模型不用重抄，只在章节中解释市场结构、新品门槛、关键词深度证据的决策含义，不按缺失值编造结论。
 competitors章sections可用slot:new_entries写新入场信号；strategy章写产品方向、定位假设、进入条件；其余章节写具体解释而非重复表格。
+价格带、评分分布与品牌集中度仅统计用户所选ASIN范围，按核实父体去重、取用户首个代表。品牌销量区分家族/代表变体及统计周期，缺失不得补零；不使用类目分桶或全类目品牌排名替代。其他类目结构另标明范围。
 可选family_panel用于程序计算同口径样本总量、收入、品牌份额、CR5与固定家族月趋势（不能由模型心算）。数组每项：
 {"asin_ref":"代表ASIN标量引用","parent_ref":"父体标量引用","brand_ref":"品牌标量引用","price_ref":"报价标量引用（可省略）","sales_ref":"家族近30天销量引用（可省略）","revenue_ref":"家族近30天收入引用（可省略，不能用当前价乘销量）","period_ref":"来源明确写近30天/30d的期间字段引用","scope_ref":"来源明确写parent/family/父体/家族的范围字段引用","monthly":[{"date_ref":"真实月份引用","sales_ref":"该家族该月销量引用","revenue_ref":"该月收入引用，可省略"}]}。
 仅纳入本次已选样本及已证实父体；每家族一行。scope_ref/period_ref必须是来源真实字段，没有这些字段时省略family_panel，不可引用描述无关的字段。不同工具、期间、币种、站点的记录不得混合聚合。
@@ -271,7 +272,7 @@ def bind_template(report, config, result, draft):
                 'series': [{'name': '当月有数据家族合计', 'points': total_points}, {'name': f'固定{len(complete)}家族' if complete else '无完整家族面板', 'points': fixed_points}]})
             overview[0]['index'] = len(report['charts'])-1
     from app.joint_report_data import bind_saved_data
-    bind_saved_data(report, config, result, tables, overview, metrics)
+    bind_saved_data(report, config, result, tables, overview, metrics, panel)
     source_table = next(t for t in tables if t['slot'] == 'sources')
     source_table.update(rows=[{'content': cell(' · '.join(str(s.get(k) or '') for k in ('id','provider','tool','status','created_at'))),
         'file': cell('research_data.json → calls/'+s['id'])} for s in report['sources']], missing=not report['sources'])
@@ -310,7 +311,9 @@ def svg_chart(chart):
             parts.append(f'<text x="0" y="{yy+12}">{esc(short[:23])}<title>{esc(label)}</title></text>')
             for si, s in enumerate(series):
                 point = next((p for p in s['points'] if p['label'] == label), None)
-                if not point or type(point.get('value')) not in (int, float): continue
+                if not point or type(point.get('value')) not in (int, float):
+                    parts.append(f'<text x="525" y="{yy+si*18+12}">未取得</text>')
+                    continue
                 value = point['value']
                 width = max(0, value) / maximum * 330
                 ybar = yy + si * 18

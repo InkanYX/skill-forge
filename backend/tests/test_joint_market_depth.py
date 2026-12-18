@@ -43,13 +43,13 @@ def table(report, slot):
     return next(t for t in report['template_tables'] if t['slot'] == slot)
 
 
-def test_structure_is_one_combined_request_and_three_distinct_concentrations():
+def test_structure_fetches_only_remaining_category_dimensions_and_concentrations():
     config, result = market_fixture()
     actions = proposals(config, result)
-    assert len(actions) == 4
-    assert set(actions[0][2]['metrics']) == set(DISTRIBUTIONS)
+    assert len(actions) == 3
+    assert set(actions[0][2]['metrics']) == set(DISTRIBUTIONS) - {'price', 'ratingValue'}
     assert all('dataMonth' not in a[2] for a in actions)
-    assert [a[2]['dimension'] for a in actions[1:]] == ['product', 'brand', 'seller']
+    assert [a[2]['dimension'] for a in actions[1:]] == ['product', 'seller']
     for _, tool, args in actions:
         append(result, tool, {}, args)
     assert proposals(config, result) == []  # empty is not a retry signal
@@ -66,17 +66,17 @@ def test_structure_never_replays_failed_or_uncertain_queries(status):
 def test_structural_evidence_binds_chart_and_exact_references_without_renormalizing():
     config, result = dimensions_fixture()
     report = make_report(config, result, draft())
-    assert len(table(report, 'market_structure')['rows']) == 16
-    assert len(table(report, 'market_concentration')['rows']) == 3
+    assert len(table(report, 'market_structure')['rows']) == 12
+    assert len([r for r in table(report, 'market_concentration')['rows'] if r['dimension']['value'] != '所选样本品牌']) == 2
     first = table(report, 'market_structure')['rows'][0]
     assert first['productShare']['value'] == 30
     assert evidence_ref(result['calls'], first['productShare']['refs'][0]) == .3
     assert table(report, 'market_concentration')['rows'][0]['salesShare']['value'] == 25
     assert table(report, 'market_concentration')['rows'][0]['newSalesRatio']['value'] == 10
-    assert 'data-visual-slot="structure_price"' in report['html']
+    assert 'data-visual-slot="structure_price"' not in report['html']  # category price cannot fill selected price
     assert 'data-detail-slot="market_structure"' in report['html']
     assert not proposals(config, result)
-    assert next(r for r in requirements(config, result) if r['slot'] == 'market_structure')['complete']
+    assert not next(r for r in requirements(config, result) if r['slot'] == 'market_structure')['complete']
 
 
 def test_wrong_site_category_and_invalid_percentage_are_not_accepted():
@@ -88,7 +88,7 @@ def test_wrong_site_category_and_invalid_percentage_are_not_accepted():
     call['response']['categoryId'] = 'unrelated'
     assert not source_rows(config, result)[0]
     call['response'].pop('categoryId')
-    call['response']['metrics'][0]['buckets'][0]['productShare'] = 30
+    call['response']['metrics'][2]['buckets'][0]['productShare'] = 30
     assert table(make_report(config, result, draft()), 'market_structure')['rows'][0]['productShare']['value'] is None
 
 

@@ -1,7 +1,12 @@
 """Shared, server-only SellerSprite credentials and bounded Streamable HTTP MCP."""
 import json
 import os
+import re
 import time
+import math
+from threading import Lock
+from datetime import datetime, timezone
+from email.utils import parsedate_to_datetime
 from contextlib import AbstractContextManager
 from pathlib import Path
 
@@ -48,6 +53,42 @@ class ResearchError(Exception):
         self.diagnostic = diagnostic or {}
 
 
+class RequestPacer:
+    """Share request spacing/cooldowns across accounts in this API process."""
+    def __init__(self, interval=3.0, clock=None, sleep=None):
+        self.interval, self.clock, self.sleep = interval, clock or time.monotonic, sleep or time.sleep
+        self.lock, self.next_request, self.cooldown = Lock(), 0.0, 0.0
+
+    def wait(self):
+        with self.lock:
+            remaining = self.cooldown - self.clock()
+            if remaining > 0:
+                raise ResearchError('卖家精灵处于限流冷却期，本次尚未提交查询。', diagnostic={
+                    'error_type': 'rate_limit', 'business_query_started': False,
+                    'retry_after_seconds': math.ceil(remaining)})
+            delay = self.next_request - self.clock()
+            if delay > 0: self.sleep(delay)
+            self.next_request = self.clock() + self.interval
+
+    def defer(self, seconds):
+        with self.lock:
+            self.cooldown = max(self.cooldown, self.clock() + seconds)
+
+
+_SELLERSPRITE_PACER = RequestPacer()
+
+
+def retry_after_seconds(value):
+    try:
+        seconds = int(value)
+    except (ValueError, TypeError):
+        try:
+            seconds = math.ceil((parsedate_to_datetime(value) - datetime.now(timezone.utc)).total_seconds())
+        except (ValueError, TypeError, OverflowError):
+            seconds = 60
+    return max(1, min(seconds, 86400))
+
+
 def shared_key():
     from app.shared_credentials import stored_key
     managed = stored_key('sellersprite')
@@ -67,6 +108,12 @@ def service_status():
 def _decode(response, expected_id=None, partial=False):
     if response.status_code in (401, 403):
         raise ResearchError('卖家精灵鉴权或权限被拒绝，请联系管理员检查公共密钥和额度。', auth=True)
+    if response.status_code == 429:
+        raise ResearchError('卖家精灵请求频率受限（HTTP 429），已暂停该来源，本次未自动重发。',
+                            diagnostic={'error_type': 'rate_limit'})
+    if 300 <= response.status_code < 400:
+        raise ResearchError(f'卖家精灵服务返回异常（HTTP {response.status_code}），并非有效 MCP 结果；未自动重发。',
+                            uncertain=True, diagnostic={'error_type': 'http_redirect'})
     if response.status_code >= 400:
         raise ResearchError(f'卖家精灵请求失败（HTTP {response.status_code}），未自动重发。',
                             uncertain=response.status_code >= 500)
@@ -76,11 +123,45 @@ def _decode(response, expected_id=None, partial=False):
         data = '\n'.join(line[5:].lstrip() for line in event.splitlines() if line.startswith('data:'))
         if data:
             value = json.loads(data)
-            if ('result' in value or 'error' in value) and (expected_id is None or value.get('id') == expected_id):
+            if isinstance(value, dict) and ('result' in value or 'error' in value) and (expected_id is None or _matches_id(value, expected_id)):
                 return value
     if partial:
         return None
-    raise ResearchError('卖家精灵未返回有效 MCP 结果；未自动重发。', uncertain=True)
+    raise ResearchError('卖家精灵未返回匹配的 MCP 结果；未自动重发。', uncertain=True,
+                        diagnostic={'error_type': 'rpc_response_mismatch', 'transport': 'sse'})
+
+
+def _matches_id(value, expected_id):
+    # JSON booleans/floats must not match our integer request identifiers.
+    return type(value.get('id')) is type(expected_id) and value.get('id') == expected_id
+
+
+def _response_shape(value):
+    """Persist structure only, never arbitrary provider values or response IDs."""
+    return {'response_type': type(value).__name__,
+            'response_id_type': type(value.get('id')).__name__ if isinstance(value, dict) else 'absent',
+            'response_fields': [key for key in ('id', 'jsonrpc', 'result', 'error', 'method', 'code', 'message')
+                                if isinstance(value, dict) and key in value]}
+
+
+def _http_diagnostic(response, body, headers):
+    """Keep a bounded, redacted gateway explanation, never redirect credentials."""
+    details = {'location_present': bool(response.headers.get('location'))}
+    try:
+        value = json.loads(body)
+    except (ValueError, UnicodeDecodeError):
+        return details
+    if not isinstance(value, dict): return details
+    if type(value.get('code')) is int: details['provider_code'] = value['code']
+    message = value.get('message')
+    if not isinstance(message, str): return details
+    for secret in headers.values():
+        if secret: message = message.replace(secret, '[redacted]')
+    message = re.sub(r'https?://[^\s"<>]+', '[url]', message)
+    message = re.sub(r'(?i)((?:secret[-_]key|api[-_]key|access[-_]token|authorization)[\s"\x27:=]+)[^\s"\x27&,<>]+', r'\1[redacted]', message)
+    message = re.sub(r'[A-Za-z0-9_=-]{24,}', '[redacted]', message)
+    details['provider_message'] = message[:240]
+    return details
 
 
 class SellerSpriteClient(AbstractContextManager):
@@ -94,13 +175,18 @@ class SellerSpriteClient(AbstractContextManager):
         self.headers = {'secret-key': key, 'Accept': 'application/json, text/event-stream'}
         self.client = httpx.Client(timeout=httpx.Timeout(150, connect=15), follow_redirects=False, transport=transport)
         self.sequence = 0
+        # Mock transports remain immediate. Xiyou has an independent service.
+        self.pacer = _SELLERSPRITE_PACER if transport is None and self.endpoint == ENDPOINT else None
 
     def _post(self, payload, notification=False):
         started = time.monotonic()
         business = payload['method'] == 'tools/call'
         phase = 'query' if business else 'initialize' if payload['method'] == 'initialize' else 'handshake'
         status = None
+        body = bytearray()
         try:
+            if business and self.pacer is not None:
+                self.pacer.wait()
             with self.client.stream('POST', self.endpoint, headers=self.headers, json=payload) as response:
                 status = response.status_code
                 if response.headers.get('mcp-session-id'):
@@ -124,8 +210,25 @@ class SellerSpriteClient(AbstractContextManager):
                     # iter_bytes already decompresses gzip/deflate. Copying the
                     # Content-Encoding header here would decode the same bytes twice.
                     value = _decode(httpx.Response(status, headers={'content-type': response.headers.get('content-type', '')}, content=bytes(body)), expected_id=payload.get('id'))
+                if not isinstance(value, dict) or not _matches_id(value, payload.get('id')):
+                    raise ResearchError('卖家精灵响应未匹配本次请求，未自动重发。', uncertain=business,
+                                        diagnostic={'error_type': 'rpc_response_mismatch', **_response_shape(value)})
+                if ('result' in value) == ('error' in value) or ('result' in value and not isinstance(value['result'], dict)):
+                    raise ResearchError('卖家精灵返回的 MCP 响应结构异常，未自动重发。', uncertain=business,
+                                        diagnostic={'error_type': 'invalid_response', **_response_shape(value)})
         except ResearchError as error:
-            error.diagnostic = {'phase': phase, 'http_status': status, 'elapsed_seconds': round(time.monotonic() - started, 2), **error.diagnostic}
+            if status == 429:
+                seconds = retry_after_seconds(response.headers.get('retry-after'))
+                error.diagnostic['retry_after_seconds'] = seconds
+                if self.pacer is not None: self.pacer.defer(seconds)
+            if status is not None and status >= 300:
+                error.diagnostic.update(_http_diagnostic(response, body, self.headers))
+                if 300 <= status < 400:
+                    error.message += ('查询结果与费用待确认。' if business else '尚未开始业务查询。')
+                    if error.diagnostic.get('provider_message'):
+                        error.message += '服务说明：' + error.diagnostic['provider_message']
+            error.diagnostic = {'phase': phase, 'method': payload['method'], 'business_query_started': business,
+                                'http_status': status, 'elapsed_seconds': round(time.monotonic() - started, 2), **error.diagnostic}
             if not business:
                 error.uncertain = False
             raise
@@ -142,8 +245,6 @@ class SellerSpriteClient(AbstractContextManager):
         except (ValueError, KeyError):
             raise ResearchError('卖家精灵返回格式异常，未自动重发。', uncertain=business,
                                 diagnostic={'phase': phase, 'error_type': 'invalid_response', 'http_status': status}) from None
-        if not isinstance(value, dict) or value.get('id') != payload.get('id'):
-            raise ResearchError('卖家精灵响应未匹配本次请求，未自动重发。', uncertain=business)
         if value.get('error'):
             # Do not reflect provider bodies, URLs or credentials into project records.
             rpc_error = value['error']

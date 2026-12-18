@@ -159,6 +159,124 @@ def test_sse_stops_at_matching_result_without_waiting_for_connection_close():
         assert client.call('asin.review.list',{})=={'data':[]}
 
 
+@pytest.mark.parametrize('reply', [
+    {'id': '1', 'result': {}}, {'id': True, 'result': {}},
+    {'id': 1.0, 'result': {}}, {'id': 99, 'result': {}},
+    {'id': None, 'error': {'code': -32603, 'message': SECRET}},
+    {'method': 'notifications/progress'}, [SECRET],
+])
+def test_mismatched_json_response_preserves_safe_diagnostics_without_replaying(reply):
+    calls = []
+    def handler(request):
+        body = json.loads(request.content)
+        calls.append(body['method'])
+        if body['method'] == 'initialize':
+            return httpx.Response(200, json={'id': 0, 'result': {'protocolVersion': '2025-03-26'}})
+        if body['method'] == 'notifications/initialized': return httpx.Response(202)
+        return httpx.Response(200, json=reply)
+    with SellerSpriteClient(SECRET, transport=httpx.MockTransport(handler)) as client:
+        with pytest.raises(ResearchError, match='未匹配') as caught:
+            client.call('asin.detail', {})
+    error = caught.value
+    assert error.uncertain is True
+    assert error.diagnostic['error_type'] == 'rpc_response_mismatch'
+    assert error.diagnostic['phase'] == 'query'
+    assert error.diagnostic['business_query_started'] is True
+    assert error.diagnostic['http_status'] == 200
+    assert calls.count('tools/call') == 1
+    assert SECRET not in json.dumps(error.diagnostic)
+
+
+@pytest.mark.parametrize('sse', [False, True])
+def test_handshake_mismatch_is_diagnosed_before_business_queries(sse):
+    def handler(request):
+        value = {'id': 99, 'result': {}}
+        if sse:
+            return httpx.Response(200, headers={'content-type': 'text/event-stream'},
+                                  text='data: ' + json.dumps(value) + '\n\n')
+        return httpx.Response(200, json=value)
+    with pytest.raises(ResearchError) as caught:
+        with SellerSpriteClient(SECRET, transport=httpx.MockTransport(handler)): pass
+    assert caught.value.uncertain is False
+    assert caught.value.diagnostic['phase'] == 'initialize'
+    assert caught.value.diagnostic['error_type'] == 'rpc_response_mismatch'
+    assert caught.value.diagnostic['business_query_started'] is False
+
+
+@pytest.mark.parametrize('business', [False, True])
+@pytest.mark.parametrize('location', [None, 'https://other.example/login?secret-key=' + SECRET])
+def test_http_302_is_gateway_error_not_rpc_mismatch_and_never_followed(business, location):
+    requests = []
+    def handler(request):
+        body = json.loads(request.content)
+        requests.append(body['method'])
+        if business and body['method'] == 'initialize':
+            return httpx.Response(200, json={'id': 0, 'result': {'protocolVersion': '2025-03-26'}})
+        if body['method'] == 'notifications/initialized': return httpx.Response(202)
+        return httpx.Response(302, headers={'location': location} if location else {},
+            json={'code': 302, 'message': '服务暂不可用 secret-key=' + SECRET})
+    with pytest.raises(ResearchError) as caught:
+        with SellerSpriteClient(SECRET, transport=httpx.MockTransport(handler)) as client:
+            client.call('asin.detail', {})
+    error = caught.value
+    assert 'HTTP 302' in error.message and '未匹配' not in error.message
+    assert error.uncertain is business
+    assert error.diagnostic['error_type'] == 'http_redirect'
+    assert error.diagnostic['provider_code'] == 302
+    assert error.diagnostic['location_present'] is bool(location)
+    assert '服务暂不可用' in error.diagnostic['provider_message']
+    assert error.diagnostic['business_query_started'] is business
+    assert SECRET not in json.dumps(error.diagnostic)
+    assert requests.count('tools/call') == (1 if business else 0)
+    assert len(requests) == (3 if business else 1)
+
+
+@pytest.mark.parametrize('retry_after,seconds', [('25', 25), (None, 60), ('invalid', 60)])
+def test_http_429_has_cooldown_diagnostic_and_is_not_retried(retry_after, seconds):
+    methods = []
+    def handler(request):
+        body = json.loads(request.content)
+        methods.append(body['method'])
+        if body['method'] == 'initialize': return httpx.Response(200, json={'id': 0, 'result': {}})
+        if body['method'] == 'notifications/initialized': return httpx.Response(202)
+        return httpx.Response(429, headers={'retry-after': retry_after} if retry_after else {}, text='rate limited')
+    with SellerSpriteClient(SECRET, transport=httpx.MockTransport(handler)) as client:
+        with pytest.raises(ResearchError, match='频率受限') as caught:
+            client.call('asin.detail', {})
+    assert caught.value.uncertain is False
+    assert caught.value.diagnostic['http_status'] == 429
+    assert caught.value.diagnostic['retry_after_seconds'] == seconds
+    assert caught.value.diagnostic['error_type'] == 'rate_limit'
+    assert methods.count('tools/call') == 1
+
+
+def test_shared_request_pacer_spaces_calls_and_rejects_requests_during_cooldown():
+    from app.sellersprite import RequestPacer
+    ticks, waits = [100.0], []
+    def sleep(seconds):
+        waits.append(seconds)
+        ticks[0] += seconds
+    pacer = RequestPacer(interval=3, clock=lambda: ticks[0], sleep=sleep)
+    pacer.wait(); pacer.wait()
+    assert waits == [3.0]
+    pacer.defer(25)
+    with pytest.raises(ResearchError) as caught: pacer.wait()
+    assert caught.value.diagnostic['business_query_started'] is False
+    assert caught.value.diagnostic['retry_after_seconds'] == 25
+    assert waits == [3.0]
+    ticks[0] += 25
+    pacer.wait()
+    assert waits == [3.0]
+
+
+def test_sellersprite_live_clients_share_pacing_across_accounts():
+    first, second = SellerSpriteClient('account-one'), SellerSpriteClient('account-two')
+    try:
+        assert first.pacer is second.pacer and first.pacer is not None
+    finally:
+        first.client.close(); second.client.close()
+
+
 def test_handshake_failure_is_not_reported_as_a_paid_query_timeout(project_setup):
     _, store, _, _, project = project_setup
     def failing(request): raise httpx.ConnectError('secret-key=' + SECRET)

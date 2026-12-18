@@ -142,6 +142,222 @@ def test_uncertain_source_is_checkpointed_and_never_replayed(db):
     assert len(Seller.calls)==1
 
 
+@pytest.mark.parametrize('stage', ['initialize', 'catalog'])
+def test_connection_mismatch_reconnects_once_before_paid_queries(db, stage):
+    instances = []
+    class ReconnectSeller(Seller):
+        def __init__(self):
+            self.index, self.closed = len(instances), False
+            instances.append(self)
+        def fail(self):
+            raise ResearchError('响应未匹配', diagnostic={
+                'phase': 'initialize' if stage == 'initialize' else 'handshake',
+                'error_type': 'rpc_response_mismatch'})
+        def __enter__(self):
+            if stage == 'initialize' and self.index == 0:
+                self.closed = True
+                self.fail()
+            return self
+        def catalog(self):
+            if stage == 'catalog' and self.index == 0: self.fail()
+            return super().catalog()
+        def __exit__(self, *args): self.closed = True
+    identifier = job(db)
+    steps = iter(discovery())
+    process_joint(db, identifier, clients={'sellersprite': ReconnectSeller, 'xiyou': Xiyou}, model=lambda *_: next(steps))
+    state, result, error = read(db, identifier)
+    assert state == 'partial' and result['phase'] == 'sample', error
+    assert len(instances) == 2 and all(item.closed for item in instances)
+    assert len(Seller.calls) == 1
+    assert result['usage']['sellersprite'] == 1
+    diagnostic = result['connection_diagnostics'][0]
+    assert diagnostic['provider'] == 'sellersprite' and diagnostic['retrying'] is True
+    assert diagnostic['business_query_started'] is False
+
+
+@pytest.mark.parametrize('auth,expected_attempts', [(False, 2), (True, 1)])
+def test_failed_reconnect_is_bounded_and_preserves_evidence(db, auth, expected_attempts):
+    attempts = []
+    class BrokenSeller(Seller):
+        def catalog(self):
+            attempts.append(1)
+            raise ResearchError('鉴权被拒绝' if auth else '响应未匹配', auth=auth,
+                                diagnostic={'phase': 'handshake', 'error_type': 'rpc_response_mismatch'})
+    identifier = job(db)
+    execute(db, identifier, discovery())
+    previous = read(db, identifier)[1]
+    with Session(db) as session:
+        row = session.get(MarketQuery, identifier)
+        row.result = json.dumps({**previous, 'phase': 'enrichment', 'selected_asins': [ASIN, OTHER]})
+        session.commit()
+    process_joint(db, identifier, clients={'sellersprite': BrokenSeller, 'xiyou': Xiyou},
+                  model=lambda *_: pytest.fail('Should not invoke model before connection is ready'))
+    state, result, error = read(db, identifier)
+    assert state == 'partial' and len(attempts) == expected_attempts
+    assert result['calls'] == previous['calls'] and result['usage'] == previous['usage']
+    assert result['last_source_error']['provider'] == 'sellersprite'
+    assert ('鉴权' in error) if auth else ('尚未提交收费查询' in error)
+
+
+def test_business_mismatch_is_saved_without_reconnect_or_replay(db):
+    identifier = job(db)
+    Seller.failure = ResearchError('响应未匹配', uncertain=True,
+        diagnostic={'phase': 'query', 'business_query_started': True, 'error_type': 'rpc_response_mismatch'})
+    execute(db, identifier, discovery())
+    state, result, _ = read(db, identifier)
+    assert state == 'unknown' and len(Seller.calls) == 1
+    assert result['calls'][0]['diagnostic']['error_type'] == 'rpc_response_mismatch'
+    assert result['last_source_error']['provider'] == 'sellersprite'
+    assert not result.get('connection_diagnostics')
+
+
+@pytest.mark.parametrize('provider,raw', [
+    ('sellersprite', {'error': {'code': 'NOT_FOUND', 'message': '关键词未被月度统计词库收录'},
+                     '_tool_error': True, 'billing': {'chargedUnits': 0, 'reason': 'NOT_FOUND'}}),
+    ('sellersprite', {'success': False, 'message': '查询失败', 'billing': {'chargedUnits': 2}}),
+    ('xiyou', {'status': 500, 'message': '查询失败', 'cost_credits': 3}),
+])
+def test_definitive_business_failure_continues_other_queries_and_records_fees(db, provider, raw):
+    from app.joint_source_status import source_gaps
+    class PartialSeller(Seller):
+        def call(self, tool, args):
+            if args['keyword'] == 'missing word':
+                self.calls.append((tool, args))
+                return copy.deepcopy(raw)
+            return super().call(tool, args)
+    class PartialXiyou(Xiyou):
+        def catalog(self):
+            return {'get_keyword_asin_analysis': {'inputSchema': {'type': 'object'}}}
+        def call(self, tool, args):
+            self.calls.append((tool, args))
+            return copy.deepcopy(raw)
+    identifier = job(db)
+    failed = {'call': {'provider': provider, 'tool': 'asin_list' if provider == 'sellersprite' else 'get_keyword_asin_analysis',
+                       'arguments': {'marketplace': 'US', 'keyword': 'missing word'} if provider == 'sellersprite' else {'country': 'US', 'keyword': 'missing word'}}}
+    finish = copy.deepcopy(discovery()[1])
+    finish['candidates'] = json.loads(json.dumps(CANDIDATES).replace('C001#', 'C002#'))
+    steps = iter([failed, failed, discovery()[0], finish])
+    process_joint(db, identifier, clients={'sellersprite': PartialSeller, 'xiyou': PartialXiyou}, model=lambda *_: next(steps))
+    state, result, error = read(db, identifier)
+    assert state == 'partial' and result['phase'] == 'sample', error
+    assert [c['status'] for c in result['calls']] == ['failed', 'succeeded']
+    assert result['calls'][0]['response'] == raw
+    assert result['usage']['sellersprite'] == (1 + raw['billing']['chargedUnits'] if provider == 'sellersprite' else 1)
+    assert result['usage']['xiyou'] == (raw['cost_credits'] if provider == 'xiyou' else 0)
+    assert len(source_gaps(result)) == 1
+    assert len(Seller.calls) + len(Xiyou.calls) == 2
+    assert source_gaps(result)[0]['error_type'] == ('not_found' if raw.get('_tool_error') else 'provider')
+
+
+@pytest.mark.parametrize('raw,expected', [
+    ({'error': {'code': 'NOT_FOUND'}, 'billing': {'chargedUnits': 0}}, 'partial'),
+    ({'error': {'code': 401}, 'billing': {'chargedUnits': 0}}, 'failed'),
+    ({'error': {'code': 'QUOTA_EXCEEDED'}, 'billing': {'chargedUnits': 0}}, 'failed'),
+    ({'error': {'code': 'NOT_FOUND'}}, 'unknown'),
+])
+def test_missing_data_does_not_bypass_auth_quota_or_unknown_fee_guards(db, raw, expected):
+    class FailedSeller(Seller):
+        def call(self, tool, args):
+            self.calls.append((tool, args))
+            return copy.deepcopy(raw)
+    identifier = job(db)
+    steps = iter([discovery()[0], {'complete': True, 'candidates': []}])
+    process_joint(db, identifier, clients={'sellersprite': FailedSeller, 'xiyou': Xiyou}, model=lambda *_: next(steps))
+    state, result, error = read(db, identifier)
+    assert state == expected and len(Seller.calls) == 1
+    if raw.get('billing') is None:
+        assert result['calls'][0]['status'] == 'unknown'
+    elif raw['error']['code'] == 401:
+        assert '鉴权' in error and result['last_source_error']['error_type'] == 'permission'
+    elif raw['error']['code'] == 'QUOTA_EXCEEDED':
+        assert '额度' in error and result['last_source_error']['error_type'] == 'quota'
+
+
+def test_explicit_rpc_argument_rejection_records_gap_then_collects_other_data(db):
+    class RejectSeller(Seller):
+        def call(self, tool, args):
+            if args['keyword'] == 'rejected':
+                self.calls.append((tool, args))
+                raise ResearchError('参数不符合', diagnostic={'phase': 'query', 'rpc_code': -32602})
+            return super().call(tool, args)
+    identifier = job(db)
+    rejected = copy.deepcopy(discovery()[0])
+    rejected['call']['arguments']['keyword'] = 'rejected'
+    finish = copy.deepcopy(discovery()[1])
+    finish['candidates'] = json.loads(json.dumps(CANDIDATES).replace('C001#', 'C002#'))
+    steps = iter([rejected, discovery()[0], finish])
+    process_joint(db, identifier, clients={'sellersprite': RejectSeller, 'xiyou': Xiyou}, model=lambda *_: next(steps))
+    state, result, error = read(db, identifier)
+    assert state == 'partial' and result['phase'] == 'sample', error
+    assert [c['status'] for c in result['calls']] == ['failed', 'succeeded']
+    assert 'billing' not in result['calls'][0]  # No fabricated fee for RPC rejection.
+    assert result['usage']['sellersprite'] == 1
+
+
+def test_rate_limit_pauses_one_source_and_other_source_continues(db):
+    class LimitedSeller(Seller):
+        def call(self, tool, args):
+            self.calls.append((tool, args))
+            raise ResearchError('请求频率受限', diagnostic={'phase': 'query', 'http_status': 429,
+                                'error_type': 'rate_limit', 'retry_after_seconds': 60})
+    class DiscoveryXiyou(Xiyou):
+        def catalog(self): return {'get_keyword_asin_analysis': {'inputSchema': {'type': 'object'}}}
+        def call(self, tool, args):
+            self.calls.append((tool, args))
+            return {'status': 200, 'cost_credits': 2, 'data': {'items': copy.deepcopy(PRODUCTS)}}
+    finish = copy.deepcopy(discovery()[1])
+    finish['candidates'] = json.loads(json.dumps(CANDIDATES).replace('C001#', 'C002#'))
+    steps = iter([discovery()[0], {'call': {'provider': 'xiyou', 'tool': 'get_keyword_asin_analysis',
+                                          'arguments': {'country': 'US', 'keyword': 'bike tent'}}}, finish])
+    payloads = []
+    def model(_, payload):
+        payloads.append(payload)
+        return next(steps)
+    identifier = job(db)
+    process_joint(db, identifier, clients={'sellersprite': LimitedSeller, 'xiyou': DiscoveryXiyou}, model=model)
+    state, result, error = read(db, identifier)
+    assert state == 'partial' and result['phase'] == 'sample', error
+    assert len(Seller.calls) == len(Xiyou.calls) == 1
+    assert result['usage'] == {'sellersprite': 0, 'xiyou': 2}
+    assert result['calls'][0]['status'] == 'failed' and 'billing' not in result['calls'][0]
+    assert payloads[1]['catalogs']['sellersprite'] == {}
+    assert result['source_pauses'][0]['provider'] == 'sellersprite'
+
+
+def test_all_sources_rate_limited_leave_partial_progress_without_more_calls(db):
+    class Limited(Seller):
+        def call(self, tool, args):
+            self.calls.append((tool, args))
+            raise ResearchError('请求频率受限', diagnostic={'error_type': 'rate_limit'})
+    class LimitedXiyou(Xiyou):
+        def catalog(self): return {'get_keyword_asin_analysis': {'inputSchema': {'type': 'object'}}}
+        def call(self, tool, args):
+            self.calls.append((tool, args))
+            raise ResearchError('请求频率受限', diagnostic={'error_type': 'rate_limit'})
+    identifier = job(db)
+    steps = iter([discovery()[0], {'call': {'provider': 'xiyou', 'tool': 'get_keyword_asin_analysis',
+                                          'arguments': {'country': 'US', 'keyword': 'bike tent'}}}])
+    process_joint(db, identifier, clients={'sellersprite': Limited, 'xiyou': LimitedXiyou}, model=lambda *_: next(steps))
+    state, result, error = read(db, identifier)
+    assert state == 'partial' and '限流' in error
+    assert len(result['source_pauses']) == 2
+    assert len(Seller.calls) == len(Xiyou.calls) == 1
+
+
+def test_historical_http_302_error_is_explained_without_unlocking_unknown_charge(db):
+    from app.joint_research import run_view
+    identifier = job(db)
+    with Session(db) as session:
+        row = session.get(MarketQuery, identifier)
+        row.status, row.error = 'unknown', '卖家精灵响应未匹配本次请求，未自动重发。'
+        row.result = json.dumps({'last_source_error': {'http_status': 302}})
+        view = run_view(row, None)
+        assert view['status'] == 'unknown'
+        assert 'HTTP 302' in view['error'] and '费用待确认' in view['error']
+        assert '响应未匹配' in row.error  # Display repair preserves the original audit record.
+        assert row.active_key == identifier
+
+
 def test_successful_queries_survive_model_failure_and_legacy_budgets_are_ignored(db):
     identifier=job(db)
     execute(db,identifier,[discovery()[0],RuntimeError('model unavailable')])

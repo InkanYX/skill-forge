@@ -340,7 +340,7 @@ def report_renderer_fingerprint():
     """Compiler fixes re-render saved analysis without paying to rewrite it."""
     directory = Path(__file__).parent
     digest = hashlib.sha256()
-    for name in ('joint_research_report.py', 'joint_report_data.py', 'joint_keyword_data.py', 'joint_market_data.py', 'joint_market_dimensions.py', 'joint_keyword_depth.py', 'joint_report_template.py',
+    for name in ('joint_research_report.py', 'joint_report_data.py', 'joint_keyword_data.py', 'joint_market_data.py', 'joint_market_dimensions.py', 'joint_sample_structure.py', 'joint_keyword_depth.py', 'joint_report_template.py',
                  'joint_report_layout.py', 'joint_report_reference_html.py', 'joint_report_validation.py'):
         digest.update(name.encode())
         digest.update((directory/name).read_bytes())
@@ -568,10 +568,34 @@ def process_joint(engine, identifier, store=None, clients=None, model=None):
             save('succeeded')
             return
         with ExitStack() as stack:
-            opened = {p: stack.enter_context(factory()) for p, factory in clients.items()}
-            catalogs = {p: client.catalog() for p, client in opened.items()}
+            opened, catalogs = {}, {}
+            for provider, factory in clients.items():
+                for attempt in range(2):
+                    # Only initialize + tools/list are allowed in this retry scope.
+                    # Failed sessions close before a fresh connection is opened.
+                    with ExitStack() as connection:
+                        try:
+                            client = connection.enter_context(factory())
+                            catalog = client.catalog()
+                        except ResearchError as exc:
+                            exc.diagnostic = {**exc.diagnostic, 'provider': provider, 'business_query_started': False}
+                            retryable = not exc.auth and not exc.uncertain and (
+                                exc.diagnostic.get('error_type') in ('rpc_response_mismatch', 'invalid_response', 'http_redirect',
+                                    'ReadTimeout', 'ConnectTimeout', 'ConnectError', 'RemoteProtocolError')
+                                or exc.diagnostic.get('http_status') in (500, 502, 503, 504))
+                            retry = attempt == 0 and retryable
+                            result.setdefault('connection_diagnostics', []).append({
+                                **exc.diagnostic, 'created_at': now(), 'attempt': attempt + 1, 'retrying': retry})
+                            result['connection_diagnostics'] = result['connection_diagnostics'][-20:]
+                            save()
+                            if not retry: raise
+                            continue
+                        opened[provider], catalogs[provider] = client, catalog
+                        stack.enter_context(connection.pop_all())
+                        break
             if not catalogs.get('sellersprite') or not catalogs.get('xiyou'):
                 raise ValueError('所需 MCP 工具未开放，尚未提交收费采集。')
+            result.pop('last_source_error', None)
             catalogs = collection_catalogs(catalogs, phase)
             menu = {provider: sorted(tools) for provider, tools in catalogs.items()}
             system += ('\n网站当前阶段工具规则（优先于以上技能中的通用工具示例）：'
@@ -593,7 +617,10 @@ def process_joint(engine, identifier, store=None, clients=None, model=None):
                 checklist = [{**r, 'tools': [name for name in r['tools'] if name in enabled_names]} for r in checklist]
                 result['data_requirements'] = checklist
                 from app.joint_enrichment_plan import next_call
-                planned = next_call(config, result, catalogs, index) if phase == 'enrichment' else None
+                from app.joint_gap_retry import next_retry
+                retry_entry = next_retry(config, result, catalogs) if phase == 'enrichment' else None
+                planned = ({'complete': False, 'call': {k: retry_entry[k] for k in ('provider', 'tool', 'arguments')}}
+                           if retry_entry else next_call(config, result, catalogs, index) if phase == 'enrichment' else None)
                 def planning_payload():
                     return {'phase': phase, 'config': config, 'selected_asins': result.get('selected_asins', []),
                         'candidates': result.get('candidates', []), 'evidence': collection_context(result, config, phase),
@@ -671,20 +698,50 @@ def process_joint(engine, identifier, store=None, clients=None, model=None):
                 arguments = source_arguments(provider, arguments)
                 guard_call(config, result, phase, provider, tool, arguments, catalogs[provider][tool].get('inputSchema', {}))
                 key = hashlib.sha256(json.dumps([provider, tool, arguments], sort_keys=True).encode()).hexdigest()
+                gap_retry = retry_entry is not None and choice is planned
                 round_number = result.get('collection_round', 0)
                 from app.joint_sampling import async_review_poll_allowed
                 snapshot_poll = provider == 'sellersprite' and tool == 'asin_review_list' and async_review_poll_allowed(result, arguments)
-                if any(c['key'] == key and c.get('collection_round', 0) == round_number for c in result['calls']) and not snapshot_poll:
+                previous_calls = [c for c in result['calls'] if c['key'] == key and c.get('collection_round', 0) == round_number]
+                if previous_calls and not snapshot_poll and not gap_retry:
+                    if all(c.get('status') == 'failed' for c in previous_calls):
+                        result['completion_feedback'] = '该查询本轮已经失败，未重复提交；请选择其他数据查询，无法获取的项在报告中说明缺口。'
+                        save()
+                        continue
                     raise ValueError('模型请求了已查询的数据，已阻止重复扣费；可用已有数据生成报告，或主动选择更新数据。')
                 entry = {'id': f'C{len(result["calls"])+1:03}', 'key': key, 'provider': provider, 'tool': tool,
                          'arguments': arguments, 'status': 'pending', 'created_at': now(), 'collection_round': round_number}
                 entry['selection'] = 'local_balanced_plan' if planned is not None else 'model'
+                if gap_retry:
+                    entry['gap_retry_of'] = retry_entry['id']
                 # Existing administrator account limits still apply independently.
                 reserve_attempt(engine, owner, 'research', identifier+':'+entry['id'])
                 result['calls'].append(entry); save()
                 try: raw = opened[provider].call(tool, arguments)
                 except ResearchError as exc:
-                    entry['status'] = 'unknown' if exc.uncertain else 'failed'; save()
+                    entry['status'] = 'unknown' if exc.uncertain else 'failed'
+                    entry['error'], entry['diagnostic'] = exc.message, exc.diagnostic
+                    exc.diagnostic = {**exc.diagnostic, 'provider': provider}
+                    save()
+                    if not exc.uncertain and not exc.auth and exc.diagnostic.get('error_type') == 'rate_limit':
+                        # Rate limiting affects the whole source. Do not hammer
+                        # it with different queries; other providers can proceed.
+                        catalogs[provider] = {}
+                        note = ('卖家精灵' if provider == 'sellersprite' else '西柚') + '请求频率受限，本轮暂停该来源；其他来源继续，缺失项保留为空。'
+                        result.setdefault('source_pauses', []).append({'provider': provider, 'created_at': now(),
+                            'call_id': entry['id'], 'reason': 'rate_limit',
+                            'retry_after_seconds': exc.diagnostic.get('retry_after_seconds', 60)})
+                        result['collection_notes'] = (result.get('collection_notes', '') + '\n' + note).strip()
+                        result['completion_feedback'] = note
+                        if not any(catalogs.values()):
+                            save('partial', '本轮可用数据源均已限流暂停，已有数据已保存；冷却后可继续采集或编写阶段性报告。')
+                            return
+                        save()
+                        continue
+                    if not exc.auth and not exc.uncertain and exc.diagnostic.get('rpc_code') in (-32601, -32602):
+                        # An explicit tool/argument rejection has no usable result;
+                        # retain it for the planner and proceed to another query.
+                        continue
                     raise
                 entry['response'] = safe_data(raw)
                 amount = raw.get('billing', {}).get('chargedUnits') if provider == 'sellersprite' else raw.get('cost_credits')
@@ -695,7 +752,16 @@ def process_joint(engine, identifier, store=None, clients=None, model=None):
                 result['usage'][provider] += amount
                 failed = raw.get('_tool_error') or raw.get('success') is False or raw.get('error') or raw.get('status') not in (None, 200, '200')
                 entry['status'] = 'failed' if failed else 'succeeded'; save()
-                if failed: raise ValueError('来源业务查询失败，响应与实际扣费已保存；未自动重试。')
+                if failed:
+                    from app.joint_source_status import source_failure
+                    error = source_failure(raw, tool)
+                    entry['error'], entry['diagnostic'] = error.message, error.diagnostic
+                    save()
+                    if error.auth or error.diagnostic.get('error_type') == 'quota':
+                        raise error
+                    # Definitive business failures have accounted fees. Keep the
+                    # failed attempt (so it cannot repeat) and collect other data.
+                    continue
             if phase == 'enrichment':
                 result['data_requirements'] = requirements(config, result)
                 result['collection_complete'] = all(r['complete'] for r in result['data_requirements'])
@@ -703,7 +769,12 @@ def process_joint(engine, identifier, store=None, clients=None, model=None):
                     for r in result['data_requirements'] if not r['complete']}
             save('partial', f'本轮已完成 {collection_steps} 步，结果已保存，可继续采集或用已有证据生成报告。')
     except ResearchError as exc:
-        save('unknown' if exc.uncertain else 'failed', exc.message)
+        result['last_source_error'] = {'created_at': now(), 'message': exc.message, **exc.diagnostic}
+        connection_failure = exc.diagnostic.get('business_query_started') is False
+        message = exc.message
+        if connection_failure and not exc.auth:
+            message = '数据源连接准备失败，本轮尚未提交收费查询；已有数据已保留，可继续采集。'
+        save('unknown' if exc.uncertain else 'partial' if connection_failure and result['calls'] else 'failed', message)
     except QuotaExceeded as exc: save('partial', str(exc))
     except json.JSONDecodeError:
         save('partial' if result['calls'] else 'failed', '文字模型返回的 JSON 不完整；已保存进度，可重新编写报告或继续采集。')
@@ -821,7 +892,7 @@ keyword_trend使用MONTH粒度；为了同比，可读取report_requirements.key
 get_keyword_analysis_monthly是关键词下竞品分析，不能替代关键词搜索量趋势。asin_list.monthlySalesScope=representative_variant不能填成父体销量；先检查实时工具是否有父体近30天指标，无法获取必须说明。
 销量历史若父体查询仅返回少数月份，可查询已选子体的parentSales指标并核对parentChangeHis；不能把childSales冒充父体销量或将父体变更前后直接相加。
 评论分页按真实hasMore/游标继续，覆盖研究期内好差评；不因第一页成功就视为足够，记录日期和采样不足。
-市场结构先用category_trend合并price,ratingValue,ratingsCount,shelfTime,shelfTrend,sellerType,sellerNation,apVideo，集中度分product/brand/seller查询category_top_list。仅使用已核实类目；来源样本与已选商品不混合。
+价格带、评分分布与品牌集中度仅按用户所选ASIN及核实父体去重统计，由程序完整汇总所选商品详情；不要请求类目price/ratingValue分桶或brand排行榜来替代。其他类目结构可用category_trend合并ratingsCount,shelfTime,shelfTrend,sellerType,sellerNation,apVideo，类目集中度仅分product/seller查询category_top_list。仅使用已核实类目；类目来源与已选样本分别标注。品牌销量必须披露所选/已覆盖家族数，未知周期不标近30天，不同销量周期和家族/代表变体口径不相加。
 新品以研究期末为基准、上架6个月划分；评分人数为来源快照，不当成历史最低进入门槛。关键词在已有趋势请求一并取purchaseVolume/purchaseRate；最多3个优先核心词查询MONTH/keyword_aba_trend，不用ABA搜量替换平台搜量，不调用PPC转化分析冒充关键词整体购买率。
 评论allStarsDone=false是来源仍在异步采集，当前快照不能视为完成；只允许已成功且费用确定的同参数请求间隔至少20秒补取一次，不等待循环，不重放未知费用请求。每家族最多3页和1次缺失好差评定向采样；历史不足如实标注，不进行全量爬取。
 数据足够或确实无可用数据时返回 {"complete":true,"notes":"完成情况","unavailable":{"缺失slot":"已尝试哪些来源、为何为空或工具不支持，不能以笼统的未获取代替"}}。
@@ -877,10 +948,19 @@ def research_config(config):
 
 
 def run_view(row, user, detail=False):
+    from app.joint_source_status import source_gaps
     result = json.loads(row.result or '{}')
     config = research_config(json.loads(row.arguments))
+    error = row.error
+    source_error = result.get('last_source_error') or {}
+    status = source_error.get('http_status')
+    # Explain already-recorded gateway failures without changing uncertain fees
+    # or allowing the interrupted business request to be replayed.
+    if '响应未匹配' in (error or '') and type(status) is int and 300 <= status < 400:
+        error = f'数据源服务返回异常（HTTP {status}），并非有效 MCP 结果；未自动重发。'
+        if row.status == 'unknown': error += '查询结果与费用待确认。'
     value = {'id': row.id, 'title': config['title'], 'owner_id': row.owner_id, 'config': config,
-             'status': row.status, 'error': row.error, 'phase': result.get('phase', 'discovery'),
+             'status': row.status, 'error': error, 'phase': result.get('phase', 'discovery'),
              'created_at': row.created_at, 'updated_at': row.updated_at,
              'can_edit': not user or user['id'] == row.owner_id or user.get('role') == 'admin',
              'usage': result.get('usage', {}), 'skill': result.get('skill'),
@@ -892,6 +972,10 @@ def run_view(row, user, detail=False):
                      collection_notes=result.get('collection_notes', ''),
                      data_requirements=result.get('data_requirements', []), unavailable_data=result.get('unavailable_data', {}),
                      tool_selection_diagnostics=result.get('tool_selection_diagnostics', []),
+                     connection_diagnostics=result.get('connection_diagnostics', []),
+                     last_source_error=result.get('last_source_error'),
+                     source_gaps=source_gaps(result),
+                     source_pauses=result.get('source_pauses', []),
                      collection_round=result.get('collection_round', 0), refresh_history=result.get('refresh_history', []),
                      sample_history=result.get('sample_history', []),
                      report_diagnostics=[{k: a.get(k) for k in ('created_at','status','error','issues')} for a in result.get('report_attempts', [])[-6:]],
@@ -1022,6 +1106,10 @@ def register_joint_routes(router, engine, require_engine, store=None):
                 result['phase'] = body.phase
             elif result.get('phase') in ('sample', 'complete'): raise HTTPException(409, '请选择需要继续的采集阶段。')
             if body.action != 'report' and not body.accept_cost: raise HTTPException(422, '请确认后续采集额度消耗。')
+            if body.action == 'continue' and result.get('phase') == 'enrichment':
+                from app.joint_gap_retry import prepare
+                prepare(result)
+                result.pop('completion_feedback', None)
             try:
                 changed = session.execute(update(MarketQuery).where(MarketQuery.id == row.id,
                     MarketQuery.status == previous_status, MarketQuery.updated_at == previous_updated).values(

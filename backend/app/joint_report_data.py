@@ -140,6 +140,11 @@ def evidence_index(config, result):
 
 
 def coverage_reason(slot, data, result):
+    if slot in ('keyword_history', 'keyword_yoy'):
+        from app.joint_source_status import source_gaps, gap_notice
+        gaps = [gap_notice(g) for g in source_gaps(result) if g['tool'] == 'keyword_trend']
+        if gaps:
+            return '；'.join(gaps) + ' 未取得的趋势保留为空，不补零，不代表搜索需求为零。'
     if slot == 'monthly_sales':
         queried = data['history_status']
         return f"市场总量须来自对应类目报告，不能以样本替代。已查{len(queried)}个ASIN历史，其中{sum(r['empty'] for r in queried)}个未返回研究期父体销量；仅汇总父体关系稳定的已知月份，其他历史仍可在明细复核。"
@@ -210,8 +215,13 @@ def requirements(config, result, index=None):
     ]
 
 
-def bind_saved_data(report, config, result, tables, overview, metrics):
+def bind_saved_data(report, config, result, tables, overview, metrics, panel=()):
     """Fill fixed slots from raw evidence even if the narrative model omitted them."""
+    from app.joint_source_status import source_gaps, gap_notice
+    for gap in source_gaps(result):
+        notice = gap_notice(gap)
+        if notice not in report.setdefault('limitations', []):
+            report['limitations'].append(notice)
     data = evidence_index(config, result)
     report['data_requirements'] = requirements(config, result, data)
     report['data_status'] = 'partial' if any(not r['complete'] for r in report['data_requirements']) else 'covered'
@@ -359,6 +369,8 @@ def bind_saved_data(report, config, result, tables, overview, metrics):
     from app.joint_market_dimensions import bind as bind_dimensions
     from app.joint_keyword_depth import bind as bind_depth
     bind_dimensions(report, config, result, tables)
+    from app.joint_sample_structure import bind as bind_sample_structure
+    bind_sample_structure(report, config, result, tables, overview, panel)
     bind_depth(report, config, result, tables, data)
     return data
 

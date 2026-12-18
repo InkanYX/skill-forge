@@ -68,7 +68,8 @@ def test_variant_observations_remain_separate_from_family_totals_and_display_as_
     assert '<details class="report-chapter sample-table">' in report['html']
     assert 'data-detail-slot="parent_history"' in report['html']
     assert '来源提供的是代表变体销量' in report['html']
-    assert '代表变体观察样本' in report['html']
+    assert '代表变体销量，非家族合计' in report['html']
+    assert '所选样本品牌销量占比（覆盖1/1）' in report['html']
 
 
 def test_duplicate_reviews_across_queries_not_counted_twice():

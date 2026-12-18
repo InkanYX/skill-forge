@@ -84,6 +84,7 @@ def legacy_notes(config, calls, cache, resolve):
 
 def build_dossier(result, config):
     from app.joint_research import evidence_ref, safe_data
+    from app.joint_source_status import source_gaps
     all_calls = result.get('calls', [])
     latest = {c['key']: c['id'] for c in all_calls if c.get('key') and c.get('status') == 'succeeded'}
     calls = [c for c in all_calls if c.get('status') == 'succeeded'
@@ -149,7 +150,7 @@ def build_dossier(result, config):
     requirements = [{k: v for k, v in item.items() if k not in ('missing', 'tools')}
                     | {'missing_count': len(item['missing']), 'missing_examples': item['missing'][:8]}
                     for item in report['data_requirements']]
-    dossier = {'coverage': coverage, 'metrics': take_groups([[m] for m in metrics], 8000), 'table_rows': numeric_rows,
+    dossier = {'coverage': coverage, 'source_gaps': source_gaps(result), 'metrics': take_groups([[m] for m in metrics], 8000), 'table_rows': numeric_rows,
         'market_scope': report.get('market_evidence', {}).get('notice'),
         'representative_family_metrics': report.get('representative_family_metrics', []),
         'observed_variant_metrics': report.get('observed_variant_metrics', []),
