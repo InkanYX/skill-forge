@@ -82,9 +82,9 @@ def test_near_30_days_dates_visible_and_wrong_duration_rejected():
     root = result['calls'][5]['response']['data']
     root.update(periodStart='2026-11-19', periodEnd='2026-12-18')
     report = make_report(config, result, draft())
-    assert report['template_metrics'][0]['period'] == '近30天 · 2026-11-19—2026-12-18'
-    assert '近30天' in report['template_metrics'][0]['label']
-    assert 'data-metric-period>近30天 · 2026-11-19—2026-12-18' in report['html']
+    assert report['market_evidence']['recent']['period'] == '近30天 · 2026-11-19—2026-12-18'
+    assert report['template_metrics'][0]['period'] == '2025-12—2026-01'
+    assert 'data-metric-period>2025-12—2026-01' in report['html']
     root['periodStart'] = '2026-11-01'
     assert evidence(config, result)['recent'] is None
 

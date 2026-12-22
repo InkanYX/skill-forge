@@ -17,7 +17,15 @@ def category_node(config, result):
     from app.joint_report_data import records, number
     def words(text):
         return tuple(w.rstrip('s') for w in re.findall(r'[a-z0-9]+', str(text).casefold()))
-    wanted = words(config.get('category') or config.get('topic'))
+    scope_text = str(config.get('category') or config.get('topic') or '')
+    wanted = words(scope_text)
+    # The category's complete leaf total is independent of keyword/sample
+    # filters (e.g. Carports, with metal-roof products selected for research).
+    # Only explicitly mentioned positive leaf names qualify; no first-row guess.
+    parts = re.split(r'排除|不含|不包括|不要|除外|(?:\b(?:exclude\w*|excluding|without|except|not)\b)', scope_text, maxsplit=1, flags=re.I)
+    positive = parts[0]
+    positive_words = words(positive)
+    excluded_words = words(parts[1]) if len(parts) > 1 else ()
     candidates = {}
     for call in successful(result, 'category_search'):
         if call.get('arguments', {}).get('marketplace') != config['marketplace']: continue
@@ -30,10 +38,19 @@ def category_node(config, result):
                 continue
             candidates[identifier] = {'id': identifier, 'name': str(label), 'ref': call['id']+'#'+path,
                 'leaf': row.get('isLeaf') is True, 'excluded': row.get('isLeaf') is False}
-    matches = [r for r in candidates.values() if not r['excluded']
-               and (r['id'] == config.get('category') or wanted and words(r['name'].split(':')[-1]) == wanted)
+    eligible = [r for r in candidates.values() if not r['excluded']
                and not any(other.startswith(r['id']+':') for other in candidates)]
-    return matches[0] if len(matches) == 1 else None
+    matches = [r for r in eligible
+               if (r['id'] == config.get('category') or wanted and words(r['name'].split(':')[-1]) == wanted)
+               ]
+    if len(matches) == 1: return {**matches[0], 'match_mode': 'exact', 'scope_kind': 'category'}
+    if matches: return None
+    def mentioned(row):
+        leaf = words(row['name'].split(':')[-1])
+        return bool(leaf and any(positive_words[i:i+len(leaf)] == leaf for i in range(len(positive_words)))
+                    and not any(excluded_words[i:i+len(leaf)] == leaf for i in range(len(excluded_words))))
+    matches = [r for r in eligible if mentioned(r)]
+    return {**matches[0], 'match_mode': 'explicit_scope', 'scope_kind': 'category'} if len(matches) == 1 else None
 
 
 def proposals(config, result):
@@ -70,7 +87,7 @@ def evidence(config, result):
     output = {'node': node, 'recent': None, 'monthly': {}, 'notice': '尚未核实唯一匹配的完整类目节点，不能以所选ASIN样本冒充市场总量。'}
     if not node:
         return output
-    output['notice'] = '类目市场范围：'+node['name']+'；类目可能比产品细分词更宽，统计基础盘及抽样边界按来源披露。'
+    output['notice'] = '市场总量取小类：'+node['name']+'；统计完整小类，不按产品关键词、材质或已选ASIN缩减。所选家族合计单独展示；统计基础盘及抽样边界按来源披露。'
     for call in successful(result, 'category_report_detail'):
         args, raw = call.get('arguments', {}), call['response']
         if args.get('categoryId') != node['id'] or args.get('asins') or args.get('currentMonth'):
@@ -131,6 +148,12 @@ def evidence(config, result):
                 if point.get('currency', root.get('currency')) != 'USD':
                     monthly[month]['revenue'] = {'value': None, 'refs': [], 'unit': ''}
             output['monthly'] = monthly
+    if output['recent'] is None and not output['monthly']:
+        queried = any(c.get('tool') == 'category_report_detail' and c.get('provider') == 'sellersprite'
+            and c.get('arguments', {}).get('categoryId') == node['id']
+            and c.get('arguments', {}).get('marketplace') == config['marketplace'] for c in result.get('calls', []))
+        output['missing_reason'] = '类目报告已查询，但尚未取得有效销量数据' if queried else '已识别类目，但此前未执行类目销量查询；继续联合调研可补查'
+        output['notice'] += ' '+output['missing_reason']+'。'
     return output
 
 
@@ -186,6 +209,6 @@ def bind(report, config, result, tables, overview, metrics, data_index=None):
         return
     report['charts'].append({'slot': 'sales_history', 'chapter': 'sales', 'title': visual['title'],
         'unit': '件', 'kind': 'line', 'note': table['note'], 'series': [
-            {'name': '总市场销量（来源类目统计基础盘）', 'points': market_points},
+            {'name': '小类总销量（'+(data['node']['name'].split(':')[-1] if data.get('node') else '类目待核实')+'）', 'points': market_points},
             {'name': '已选家族销量合计（按月有效覆盖）', 'points': family_points}]})
     visual['index'] = len(report['charts'])-1

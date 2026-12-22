@@ -45,7 +45,7 @@ def evidence_index(config, result):
     calls = result.get('calls', [])
     latest = {c['key']: c['id'] for c in calls if c.get('key') and c.get('status') == 'succeeded'}
     calls = [c for c in calls if c.get('status') == 'succeeded'
-             and (not c.get('key') or latest[c['key']] == c['id'])
+             and (c.get('tool') == 'asin_sales_trend' or not c.get('key') or latest[c['key']] == c['id'])
              and isinstance(c.get('response'), dict)
              and not c.get('response', {}).get('_tool_error')
              and c.get('response', {}).get('success') is not False]
@@ -90,6 +90,7 @@ def evidence_index(config, result):
                     histories.append({'asin': args.get('asin'), 'metric': key, 'month': date,
                         'value': number(point['value']), 'ref': ref(f'/series/{key}/{i}/value'),
                         'date_ref': ref(f'/series/{key}/{i}/date'), 'changes': response.get('parentChangeHis') or [],
+                        'currency': response.get('currency'),
                         'signature': (call.get('provider'), tool, args.get('marketplace'), call.get('created_at', '')[:10])})
         if tool == 'keyword_trend' and call.get('provider') == 'sellersprite':
             if str(response.get('granularity', args.get('granularity', 'MONTH'))).upper() != 'MONTH': continue
@@ -116,6 +117,14 @@ def evidence_index(config, result):
                 if row.get('asin') in selected and any(number(row.get(k)) is not None for k in ('organicTrafficRatio', 'advertisingTrafficRatio')):
                     traffic[row['asin']] = {'asin': row['asin'], 'fields': {k: {'value': float(row[k]), 'ref': ref(path+'/'+k)}
                         for k in ('organicTrafficRatio', 'advertisingTrafficRatio', 'totalTrafficGrowthRate') if type(row.get(k)) in (int, float) and math.isfinite(row[k]) and (k == 'totalTrafficGrowthRate' or 0 <= row[k] <= 1)}}
+    # Retain older successful historical months when a retry returns a shorter
+    # series. New valid values replace overlapping months; known parent changes
+    # remain conservative even when a later partial response omits metadata.
+    changes_by_asin = {}
+    for point in histories:
+        changes = point['changes']
+        if not isinstance(changes, list): changes_by_asin[point['asin']] = [None]
+        else: changes_by_asin.setdefault(point['asin'], []).extend(changes)
     # Accept explicit parentSales series returned for a selected child only when
     # its verified parent remained stable throughout the research period.
     monthly = {}
@@ -124,7 +133,8 @@ def evidence_index(config, result):
         parent = identities.get(asin, {}).get('parent')
         if not parent and asin in {p['parent'] for p in identities.values()}: parent = asin
         if not parent: continue
-        if not isinstance(point['changes'], list) or any(not isinstance(c, dict) or config['start_month'] <= str(c.get('date', ''))[:7] <= config['end_month'] for c in point['changes']): continue
+        if point['metric'] == 'parentSalesAmount' and (point['currency'] not in (None, 'USD') or point['currency'] is None and point['signature'][2] != 'US'): continue
+        if any(not isinstance(c, dict) or config['start_month'] <= str(c.get('date', ''))[:7] <= config['end_month'] for c in changes_by_asin[asin]): continue
         key = (parent, point['metric'], point['month'])
         previous = monthly.get(key)
         # A direct parent query takes precedence over a child's parent metric.
@@ -167,13 +177,9 @@ def requirements(config, result, index=None):
     keyword_status = keyword_coverage(config, result, data)
     market = market_evidence(config, result)
     market_missing = [f'市场:{m}' for m in expected if market['monthly'].get(m, {}).get('sales', {}).get('value') is None]
-    recent_missing = [name for name, field in (('近30天市场总销量', 'sales'), ('近30天市场总销售额', 'revenue'))
-                      if market['recent'] is None or market['recent'][field]['value'] is None
-                      or field == 'revenue' and market['recent']['currency'] != 'USD']
     def item(slot, title, missing, tools, **extra):
         return {'slot': slot, 'title': title, 'complete': not missing, 'missing': missing, 'tools': tools, **extra}
     sales = {(p['parent'], p['month']) for p in data['monthly'] if p['metric'] == 'parentSales'}
-    recent = {p['parent'] for p in data['snapshots'] if p['sales'] is not None and p['scope'] in ('parent', 'family') and p['period'] == 'NEAR_30_DAYS'}
     review_asins = {r['asin'] for r in data['reviews']}
     review_parents = {data['identities'].get(a, {}).get('parent', a) for a in review_asins}
     latest_reviews = {}
@@ -204,7 +210,11 @@ def requirements(config, result, index=None):
         item('sample_pagination', '商品发现分页与样本边界', pages, ['asin_list', 'get_keyword_asin_analysis']),
         item('identity', '商品规格与父体关系', sorted(selected - data['identities'].keys()), ['asin_detail', 'get_asin_variations']),
         item('monthly_sales', '市场及代表家族月度销量', market_missing+[f'{p}:{m}' for p in sorted(parents) for m in expected if (p, m) not in sales] + sorted(selected - data['identities'].keys()), ['category_report_detail', 'asin_sales_trend', 'get_asin_order_trends'], expected_families=len(parents), expected_months=expected),
-        item('recent_sales', '近30天市场总量与代表家族', recent_missing+sorted(parents - recent) + sorted(selected - data['identities'].keys()) + [p['parent']+':收入或美元币种缺失' for p in data['snapshots'] if p['parent'] in recent and (p['revenue'] is None or p['currency'] != 'USD')], ['category_report_detail', 'asin_detail', 'asin_list', 'get_asin_info'], notice=market['notice']+' 代表变体销量不等于家族销量；不能以当前价乘销量计算收入。'),
+        item('recent_sales', '所选家族研究期销量与销售额合计',
+             [f'{p}:{m}:{metric}' for p in sorted(parents) for m in expected for metric in ('parentSales', 'parentSalesAmount')
+              if not any(v['parent'] == p and v['month'] == m and v['metric'] == metric for v in data['monthly'])]
+             + sorted(selected - data['identities'].keys()), ['asin_sales_trend'],
+             notice='全部已选家族按父体去重、逐月累计；代表变体销量不能替代家族合计，缺失不补零。'),
         item('keyword_history', '核心关键词搜索趋势', [f'{k}:{m}' for k in keywords for m in expected if m not in data['keywords'].get(k, {})], ['keyword_trend']),
         item('keyword_yoy', '核心词前一等长期间搜索量', [f'{k}:{m}' for k in keywords for m in months(comparison_start(config), expected[0])[:-1] if m not in data['keywords'].get(k, {})], ['keyword_trend'], comparison_start=comparison_start(config)),
         item('reviews', '好差评与覆盖窗口', ([] if any(r['star'] >= 4 for r in data['reviews']) else ['研究期好评']) + ([] if any(r['star'] <= 3 for r in data['reviews']) else ['研究期差评']) + [p+':未采样评论' for p in sorted(parents-review_parents)] + pending_reviews, ['asin_review_list'], covered_asins=sorted(review_asins), valid_count=len(data['reviews']), notice='好差评均存在仅代表有效样本，不代表全部家族或研究期全量评论；按有效日期续页，异步结果未完成单独披露。'),
@@ -312,8 +322,9 @@ def bind_saved_data(report, config, result, tables, overview, metrics, panel=())
         rows, totals, constants = [], [], []
         for month in periods:
             observed = [p for (parent, m), p in sales.items() if m == month]
+            from app.joint_collection_policy import paired_history
             incomes = [p for (parent, m), p in revenue.items() if m == month and (parent, m) in sales
-                       and p['ref'].split('#')[0] == sales[(parent, m)]['ref'].split('#')[0]]
+                       and paired_history(sales[(parent, m)], p, result)]
             fixed_points = [sales[(p, month)] for p in sorted(fixed)]
             refs = [r['ref'] for r in observed]
             value = sum(r['value'] for r in observed) if observed else None
@@ -366,6 +377,8 @@ def bind_saved_data(report, config, result, tables, overview, metrics, panel=())
     bind_detail_tables(report, config, result, tables)
     from app.joint_market_data import bind as bind_market
     bind_market(report, config, result, tables, overview, metrics, data)
+    from app.joint_family_totals import bind as bind_family_totals
+    bind_family_totals(report, config, result, tables, metrics, data, panel)
     from app.joint_market_dimensions import bind as bind_dimensions
     from app.joint_keyword_depth import bind as bind_depth
     bind_dimensions(report, config, result, tables)

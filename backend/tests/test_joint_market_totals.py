@@ -32,9 +32,11 @@ def market_fixture():
 def test_actual_market_source_and_family_history_are_separate_with_refs():
     config, result = market_fixture()
     report = make_report(config, result, draft())
-    assert [m['value'] for m in report['template_metrics'][:2]] == [20000, 2500000]
-    assert '来源样本' in report['template_metrics'][0]['label']
-    assert report['template_metrics'][0]['refs'] == ['C006#/data/totalSales']
+    assert [m['value'] for m in report['template_metrics'][:2]] == [100, 0]
+    assert report['template_metrics'][0]['label'] == '所选家族总销量'
+    assert report['template_metrics'][1]['coverage']['complete'] is False
+    assert report['market_evidence']['recent']['sales']['value'] == 20000
+    assert report['template_metrics'][0]['refs'] == ['C002#/series/parentSales/0/value', 'C002#/series/parentSales/1/value']
     table = next(t for t in report['template_tables'] if t['slot'] == 'monthly_sales')
     assert [r['market_sales']['value'] for r in table['rows']] == [15000, 0]
     assert [r['sales']['value'] for r in table['rows']] == [100, 0]
@@ -52,7 +54,8 @@ def test_missing_market_is_not_replaced_with_selected_family_or_variant_sales():
     result['calls'][0]['response']['items'][0].update(monthlySales=500,
         monthlySalesScope='representative_variant', monthlyRevenue=10000, currency='USD')
     report = make_report(config, result, draft())
-    assert report['template_metrics'][0]['value'] is None
+    assert report['template_metrics'][0]['value'] == 100
+    assert report['market_evidence']['recent'] is None
     assert report['observed_variant_metrics'][0]['value'] == 500
     kpis = report['html'].split('<div class="kpis">')[1].split('</div><p')[0]
     assert '近30天代表变体样本销量' not in kpis
@@ -91,8 +94,9 @@ def test_unknown_currency_is_not_treated_as_usd_and_missing_is_not_zero():
     result['calls'][6]['response']['data'].pop('currency')
     result['calls'][6]['response']['data']['monthlyList'][1]['totalSales'] = None
     report = make_report(config, result, draft())
-    assert report['template_metrics'][0]['value'] == 20000
-    assert report['template_metrics'][1]['value'] is None
+    assert report['template_metrics'][0]['value'] == 100
+    assert report['market_evidence']['recent']['currency'] == 'EUR'
+    assert report['template_metrics'][1]['value'] == 0
     assert report['market_evidence']['monthly']['2026-01']['sales']['value'] is None
     assert report['market_evidence']['monthly']['2025-12']['revenue']['value'] is None
 

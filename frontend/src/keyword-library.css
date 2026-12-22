@@ -1,0 +1,331 @@
+.ha-page .ha-hero.ha-compact{padding:14px 24px;border-radius:13px;color:#d5e4d9;font-size:13px}
+.ha-page .ha-compact h1{font-size:23px;margin:0}
+.ha-page .ha-filters{padding:16px 20px;gap:12px;margin-bottom:16px}
+.ha-page .ha-filters .ha-search{grid-column:span 2}
+.ha-page .ha-more{grid-column:1/-1;color:#526c61;font-size:13px}
+.ha-more summary{cursor:pointer}
+.ha-more>div{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px;margin-top:12px}
+.ha-page .kw {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 14px;
+  color: #193e36;
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+}
+.kw h2,
+.kw h3 {
+  margin: 0;
+  padding: 0;
+  letter-spacing: -0.02em;
+}
+.ha-page .kw .kw-sections {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  gap: 8px;
+  padding: 0 0 12px;
+  border: 0;
+  align-items: stretch;
+}
+.kw-sections > div {
+  padding: 12px 14px;
+  background: #f3f7f5;
+  border-radius: 10px;
+  border: 1px solid #e1ebe6;
+}
+.kw-sections > div:has([aria-pressed='true']) {
+  background: #e8f5ee;
+  border-color: #a8cfbb;
+}
+.kw-sections > div > div {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 3px;
+  margin-top: 6px;
+}
+.ha-page .kw nav.kw-sections button {
+  font-size: 13px;
+  border: 0;
+  padding: 6px 8px;
+  border-radius: 6px;
+}
+.ha-page .kw nav.kw-sections button[aria-pressed='true'],
+.ha-page .kw-shelves button[aria-pressed='true'],
+.ha-page .kw-line button[aria-pressed='true'] {
+  background: #125c4a;
+  color: white;
+}
+.kw-shelves {
+  display: grid;
+  grid-template-columns: 240px minmax(0, 1fr);
+  gap: 22px;
+}
+.kw-shelves aside,
+.kw-shelves section {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.kw-shelves aside {
+  background: #f3f7f5;
+  padding: 14px;
+  border-radius: 12px;
+}
+.kw-shelves aside > button {
+  text-align: left;
+  white-space: normal;
+}
+.kw-shelves aside small,
+.kw-tags {
+  display: block;
+  margin-top: 4px;
+  font-size: 11px;
+  opacity: 0.8;
+}
+.kw-word {
+  display: flex;
+  gap: 10px;
+  align-items: center;
+  border-bottom: 1px solid #e1ebe6;
+  padding: 6px 0;
+}
+.kw-word b {
+  flex: 1;
+}
+.kw-word small {
+  max-width: 45%;
+}
+.kw-curve svg {
+  width: 100%;
+  max-height: 240px;
+  margin: 12px auto;
+  fill: #607669;
+  font-size: 11px;
+}
+.kw nav,
+.kw-line {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 9px;
+}
+.kw nav {
+  border-bottom: 1px solid #dbe6df;
+  gap: 3px;
+}
+.ha-page .kw nav button {
+  background: none;
+  border: none;
+  border-radius: 0;
+  color: #587069;
+  padding: 10px 12px;
+  border-bottom: 3px solid transparent;
+  font-size: 14px;
+}
+.ha-page .kw nav button[aria-pressed='true'] {
+  color: #075d48;
+  border-color: #087359;
+  background: #eff9f5;
+  font-weight: 700;
+}
+.kw small {
+  font-size: 12px;
+  line-height: 1.65;
+  color: #577069;
+}
+.ha-page .kw .kw-line label {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  color: #455d55;
+}
+.ha-page .kw .kw-line input,
+.ha-page .kw .kw-line select {
+  max-width: 320px;
+  min-height: 32px;
+  border: 1px solid #d5e1da;
+  border-radius: 7px;
+  padding: 5px 9px;
+  background: white;
+  font: inherit;
+  color: #15392f;
+}
+.ha-page .kw input[type='number'] {
+  width: 92px;
+}
+.ha-page .kw input[type='checkbox'] {
+  width: 15px;
+  min-height: 15px;
+  accent-color: #09694e;
+  vertical-align: middle;
+}
+.kw .kw-ask {
+  background: #eff6f2;
+  border-radius: 10px;
+  padding: 10px 14px;
+}
+.ha-page .kw .kw-ask > input {
+  flex: 1;
+  min-width: 260px;
+  max-width: none;
+  background: transparent;
+  border: none;
+}
+.ha-page .kw .kw-ask button,
+.ha-page .kw .kw-filter form button:first-of-type {
+  color: white;
+  background: #0e624f;
+}
+.kw summary {
+  cursor: pointer;
+  font-weight: 600;
+  padding: 6px 0;
+}
+.kw details[open] > summary {
+  margin-bottom: 9px;
+}
+.kw .kw-filter form {
+  margin-bottom: 12px;
+}
+.kw-kpis,
+.kw-months {
+  display: grid;
+  grid-template-columns: repeat(6, minmax(0, 1fr));
+  gap: 1px;
+  background: #dfeae4;
+  border: 1px solid #dfeae4;
+  border-radius: 10px;
+  overflow: hidden;
+}
+.kw-kpis div,
+.kw-months div {
+  background: #f7fbf9;
+  color: #547168;
+  padding: 13px;
+  font-size: 12px;
+  line-height: 1.7;
+}
+.kw-kpis b {
+  display: block;
+  font-size: clamp(15px, 1.3vw, 23px);
+  color: #164c3e;
+  overflow-wrap: anywhere;
+}
+.ha-page .kw .ha-table-wrap {
+  max-width: 100%;
+  max-height: 580px;
+  overflow: auto;
+}
+.ha-page .kw table {
+  min-width: 100%;
+  width: max-content;
+  border-collapse: separate;
+  border-spacing: 0;
+}
+.ha-page .kw th,
+.ha-page .kw td {
+  padding: 9px 12px;
+  white-space: nowrap;
+  font-size: 12px;
+  text-align: right;
+}
+.ha-page .kw th {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  background: #edf3ef;
+}
+.ha-page .kw th button,
+.ha-page .kw td button {
+  background: none;
+  border: 0;
+  padding: 0;
+  min-height: auto;
+  color: #136550;
+  font: inherit;
+  font-weight: 600;
+}
+.ha-page .kw td:has(.ha-term-link) {
+  position: sticky;
+  left: 0;
+  background: white;
+  text-align: left;
+  box-shadow: 1px 0 #e6eeea;
+}
+.ha-page .kw td .ha-term-link {
+  max-width: 320px;
+  white-space: normal;
+  text-align: left;
+  overflow-wrap: anywhere;
+}
+.ha-page .kw tr:hover td {
+  background: #f1f9f5;
+}
+.kw-grade {
+  background: #e0f2e9;
+  color: #125540;
+  border-radius: 5px;
+  padding: 4px 7px;
+}
+.kw-anchor:empty {
+  display: none;
+}
+.kw-anchor {
+  scroll-margin-top: 88px;
+  border: 1px solid #cbded4;
+  border-radius: 12px;
+  padding: 16px;
+}
+.kw-season {
+  display: grid;
+  gap: 14px;
+  grid-template-columns: minmax(0, 1fr);
+  margin-top: 12px;
+}
+.kw-scatter svg {
+  width: 100%;
+  max-height: 380px;
+  font-size: 13px;
+  fill: #365a4e;
+}
+.kw-scatter circle {
+  cursor: pointer;
+}
+.kw-scatter circle:hover,
+.kw-scatter circle:focus {
+  opacity: 1;
+  stroke: #123c34;
+  stroke-width: 2;
+}
+.kw-grid {
+  display: grid;
+  gap: 4px;
+  overflow: auto;
+  text-align: center;
+}
+.kw-grid span,
+.kw-grid b {
+  padding: 10px 3px;
+  border-radius: 5px;
+  align-content: center;
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+.kw-grid .uncertain {
+  background-image: repeating-linear-gradient(120deg, transparent 0 5px, #63777028 5px 7px);
+}
+.kw [role='alert'] {
+  color: #9e341b;
+}
+.kw [role='status'] {
+  color: #0a654c;
+}
+@media (max-width: 1200px) {
+  .kw-kpis,
+  .kw-months {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+}

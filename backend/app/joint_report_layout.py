@@ -5,9 +5,9 @@ from app.joint_report_validation import (ReportValidationError, has_observation_
                                         report_error, validate_percentage_scale)
 
 CHAPTERS = (
-    ('decision', '决策结论'), ('scope', '范围、样本与双源分工'),
+    ('decision', '决策结论'), ('scope', '范围、样本与来源分工'),
     ('sales', '市场与代表家族销量及季节性'), ('demand', '搜索需求'),
-    ('competitors', '头部竞品：双源估算对照'), ('reviews', '产品配置与低星评论揭示的机会'),
+    ('competitors', '竞品对照与新入场信号'), ('reviews', '产品配置与低星评论揭示的机会'),
     ('traffic', '当前关键词与流量：先拿精准需求'), ('strategy', '建议验证的产品方向与进入条件'),
     ('limitations', '数据限制与费用'), ('sources', '数据追溯'),
 )
@@ -150,17 +150,22 @@ def render_markdown(r):
              '模板：'+r['profile'], r.get('data_status_label', ''), '## 核心指标']
     for h in r['template_metrics']:
         lines.append(f"- {h['label']}：{cell_text(h)}；{h['period']}；{h['scope']}；来源：{', '.join(h['refs'])}")
+    if r.get('family_history_notice'): lines.append(r['family_history_notice'])
     for h in r.get('observed_variant_metrics', []):
         lines.append(f"- {h['label']}：{cell_text(h)}；{h['period']}；{h['scope']}；来源：{', '.join(h['refs'])}")
     for i, part in enumerate((p for p in r['chapters'] if p['id'] in dict(VISIBLE_CHAPTERS)), 1):
         key = part['id']
         lines.append(f"## {i}. {part['title']}")
         if key == 'decision':
-            lines += ['### 判断：'+r['verdict'], r['summary']]
+            from app.joint_report_insights import summary_parts
+            summary, original = summary_parts(r)
+            lines += ['### 判断：'+r['verdict'], summary]
+            if original: lines += ['<details><summary>查看原有完整总评</summary>\n\n'+original+'\n\n</details>']
         if key == 'scope':
             lines += [f"产品关键词：{r['topic']}；研究月份：{r['start_month']}—{r['end_month']}。", '样本分析不能直接视为整个类目；价格、销量和流量须分别查看来源期间。']
         for s in part['sections']:
-            lines += ['### '+s['title'], s['body'], '来源：'+', '.join(s['refs'])]
+            from app.joint_report_insights import section_markdown
+            lines += section_markdown(s)
         for ci in part['charts']:
             chart = r['charts'][ci]
             lines += ['### '+chart['title']+'（'+chart['unit']+'）', chart.get('note', '')]

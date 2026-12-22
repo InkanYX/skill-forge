@@ -304,7 +304,7 @@ def model_json(store, owner, system, payload):
     if not key:
         raise ValueError('个人文字模型密钥不可用。')
     message = _chat(base, key, model, [{'role': 'system', 'content': system},
-                    {'role': 'user', 'content': json.dumps(payload, ensure_ascii=False)}],
+                    {'role': 'user', 'content': json.dumps(payload, ensure_ascii=False, separators=(',', ':'))}],
                     timeout=600, parameters=store.parameters(owner, 'text'))
     text = message.get('content') or ''
     if text.startswith('```'):

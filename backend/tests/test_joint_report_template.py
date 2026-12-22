@@ -60,7 +60,7 @@ def test_fixed_reference_sections_slots_columns_and_offline_visuals():
     assert [m['slot'] for m in r['template_metrics']] == [m[0] for m in METRICS]
     assert [v['slot'] for v in r['template_overview']] == [v[0] for v in VISUALS]
     assert [t['slot'] for t in r['template_tables']] == [t[0] for t in TABLES]
-    assert [m['value'] for m in r['template_metrics']] == [None, None, pytest.approx(-20), 100]
+    assert [m['value'] for m in r['template_metrics']] == [4590, 229500, pytest.approx(-20), 100]
     assert [m['value'] for m in r['representative_family_metrics']] == [600, 30000]
     assert r['html'].count('data-visual-slot="sales_history"') == 1
     assert r['html'].count('data-visual-slot="keyword_history"') == 1
@@ -131,9 +131,12 @@ def test_missing_revenue_is_never_estimated_from_current_price():
     config,result,draft = complete_fixture()
     for row in draft['family_panel']: row.pop('revenue_ref')
     r = make_report(config,result,draft)
-    assert r['template_metrics'][0]['value'] is None
+    assert r['template_metrics'][0]['value'] == 4590
     assert r['representative_family_metrics'][0]['value'] == 600
-    assert r['template_metrics'][1]['value'] is None
+    assert r['template_metrics'][1]['value'] == 229500  # monthly source revenue still exists
+    for row in draft['family_panel']:
+        for point in row['monthly']: point.pop('revenue_ref', None)
+    assert make_report(config,result,draft)['template_metrics'][1]['value'] is None
 
 
 def test_family_table_retains_selected_products_without_recent_sales_evidence():
@@ -146,7 +149,7 @@ def test_family_table_retains_selected_products_without_recent_sales_evidence():
     assert len(r['template_families']) == 4
     assert r['template_families'][-1]['sales']['value'] is None
     assert '缺近期销量的品牌' in r['html'] and '缺近期销量的品牌' in r['markdown']
-    assert r['template_metrics'][0]['value'] is None
+    assert r['template_metrics'][0]['value'] == 4590
     assert r['representative_family_metrics'][0]['value'] == 600
 
 

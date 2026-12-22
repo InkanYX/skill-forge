@@ -316,7 +316,7 @@ SYSTEM = """你是 Amazon 市场研究员，严格执行下方已安装技能。
 区分当前快照与用户历史研究期。缺失值为 null，不能填0或外推全年。
 评论默认父体采样，最多100条/次；覆盖窗口与采集状态必须保留，好评差评都分析。
 不要将价格建议、需求推断说成已验证的利润或因果关系。
-同一查询存在新版成功响应时优先采用新版；superseded_by标记的历史数据只用于追溯，不与新版重复统计。新一轮失败不能覆盖旧的成功证据。
+同一查询存在新版成功响应时优先采用新版；销量历史按家族、指标、月份去重，新响应缺少的月份保留旧的成功值及引用，同月份不能重复统计。其他superseded_by历史仅供追溯。新一轮失败不能覆盖旧的成功证据。
 西柚意图描述由后端提供。正常选择研究所需工具，不预估或预留额度；实际消耗由后端据服务商响应记录。
 """
 
@@ -340,8 +340,8 @@ def report_renderer_fingerprint():
     """Compiler fixes re-render saved analysis without paying to rewrite it."""
     directory = Path(__file__).parent
     digest = hashlib.sha256()
-    for name in ('joint_research_report.py', 'joint_report_data.py', 'joint_keyword_data.py', 'joint_market_data.py', 'joint_market_dimensions.py', 'joint_sample_structure.py', 'joint_keyword_depth.py', 'joint_report_template.py',
-                 'joint_report_layout.py', 'joint_report_reference_html.py', 'joint_report_validation.py'):
+    for name in ('joint_research_report.py', 'joint_report_data.py', 'joint_family_totals.py', 'joint_keyword_data.py', 'joint_market_data.py', 'joint_market_dimensions.py', 'joint_sample_structure.py', 'joint_keyword_depth.py', 'joint_report_template.py',
+                 'joint_report_layout.py', 'joint_report_reference_html.py', 'joint_report_validation.py', 'joint_report_insights.py', 'joint_collection_policy.py'):
         digest.update(name.encode())
         digest.update((directory/name).read_bytes())
     return digest.hexdigest()
@@ -608,7 +608,7 @@ def process_joint(engine, identifier, store=None, clients=None, model=None):
             # the next model turn; a model/network failure cannot replay paid I/O.
             completion_checks = 0
             from app.joint_report_data import evidence_index, requirements
-            from app.joint_collection_context import collection_context, compact_index, compact_requirements
+            from app.joint_collection_context import collection_context, compact_index, compact_requirements, planning_catalogs
             collection_steps = 18 if phase == 'discovery' else min(160, max(18, 18+4*len(result.get('selected_asins', []))))
             for _ in range(collection_steps):
                 index = evidence_index(config, result)
@@ -625,7 +625,7 @@ def process_joint(engine, identifier, store=None, clients=None, model=None):
                     return {'phase': phase, 'config': config, 'selected_asins': result.get('selected_asins', []),
                         'candidates': result.get('candidates', []), 'evidence': collection_context(result, config, phase),
                         'allowed_asins': sorted(confirmed_asin_scope(result)),
-                        'usage': result['usage'], 'catalogs': catalogs, 'coverage': {r['title']: r['complete'] for r in checklist},
+                        'usage': result['usage'], 'catalogs': planning_catalogs(catalogs), 'coverage': {r['title']: r['complete'] for r in checklist},
                         'report_requirements': compact_requirements(checklist), 'report_data_index': compact_index(index),
                         'completion_feedback': result.get('completion_feedback'),
                         'output_contract': DISCOVERY_CONTRACT if phase == 'discovery' else ENRICH_CONTRACT}
@@ -695,6 +695,15 @@ def process_joint(engine, identifier, store=None, clients=None, model=None):
                 call = choice.get('call', {})
                 provider, tool, arguments = call.get('provider'), call.get('tool'), call.get('arguments', {})
                 if tool == 'get_account_credit_quota': raise ValueError('采集流程无需查询预设额度，实际消耗按查询响应记录。')
+                if phase == 'enrichment' and planned is None:
+                    from app.joint_collection_policy import refine_model_call
+                    arguments, batch, reuse_notice = refine_model_call(config, result, provider, tool, arguments,
+                        catalogs[provider][tool].get('inputSchema', {}))
+                    if reuse_notice:
+                        result['completion_feedback'] = reuse_notice
+                        save()
+                        continue
+                    if batch: choice['batch_policy'] = batch
                 arguments = source_arguments(provider, arguments)
                 guard_call(config, result, phase, provider, tool, arguments, catalogs[provider][tool].get('inputSchema', {}))
                 key = hashlib.sha256(json.dumps([provider, tool, arguments], sort_keys=True).encode()).hexdigest()
@@ -714,6 +723,10 @@ def process_joint(engine, identifier, store=None, clients=None, model=None):
                 entry['selection'] = 'local_balanced_plan' if planned is not None else 'model'
                 if gap_retry:
                     entry['gap_retry_of'] = retry_entry['id']
+                    if retry_entry.get('gap_retry_plan'):
+                        entry['gap_retry_plan'] = retry_entry['gap_retry_plan']
+                if choice.get('batch_policy'):
+                    entry['batch_policy'] = choice['batch_policy']
                 # Existing administrator account limits still apply independently.
                 reserve_attempt(engine, owner, 'research', identifier+':'+entry['id'])
                 result['calls'].append(entry); save()
@@ -880,13 +893,15 @@ arguments必须是JSON对象，按该工具inputSchema提供所有必填参数�
 完成采集的完整格式：{"complete":true,"notes":"已获取证据的覆盖与限制","unavailable":{"未完成的report_requirements.slot":"已查来源、实际缺口和无法补齐原因"}}。
 完成时不返回call；没有缺口时unavailable填{}。complete使用布尔值，不用字符串。不能因格式不明就宣称完成；需根据已有证据和实际覆盖决定。
 基于已确认样本，先补核父体关系，去重后再查父体销量。
-覆盖：两来源交叉验证；核心词研究期搜索量；样本逐月销量；重点家族评论(同时覆盖正负反馈，标注父体和覆盖期)；头部/新品的流量和广告。
+覆盖：按字段安排两来源分工；核心词研究期搜索量；样本逐月销量；重点家族评论(同时覆盖正负反馈，标注父体和覆盖期)；头部/新品的流量和广告。已有同站点、同期间、同父子口径的合格证据默认复用，不为了双源齐全而重复查询；仅缺失、冲突或用户明确要求双源核实时补查另一家。卖家精灵优先类目、自然月销量/销售额、搜索月趋势和评论；西柚优先流量结构、流量词、周搜索量/难度和必要的详情补缺。
 根据研究问题均衡覆盖以上维度，避免重复查询或只查单一维度。只可查询 allowed_asins 中的已选ASIN及来源核实的父体；父体未核实时，先查询已选ASIN的详情或变体关系。不得将同父体的其他子体自动加入样本，不得猜测父体。不需要提供费用预估或预留字段。
 参照coverage中未覆盖的维度继续选择查询，不能只查商品详情就宣称完整调研完成；评论须覆盖好差评。
 年度研究须尽量取得市场与代表家族逐月销量、多个核心词搜索趋势、竞品规格、当前关键词和流量结构，确保八章报告有实际证据。市场总量先核实完整叶子类目，再查category_report_detail的LAST_30_DAYS及LAST_24_MONTHS；不传asins把市场缩为所选样本，不选首条宽泛类目，不以category_trend分桶当全市场。
+市场总量按用户指定的小类统计；metal carport对应Carports小类总销量，产品关键词、材质排除条件用于样本筛选，不截断小类市场统计。只识别完整且唯一匹配的小类路径，不上溯父类；市场总量与所选家族合计分别展示。
 记录每个数据源实际日期，保留缺失；不能拿近7天流量冒充全年。
 按report_requirements逐项补齐报表，不以调用成功替代有值：missing会列出缺少的家族、月份或关键词。
 使用report_data_index中的原始引用复用已有结果；不要重复收费查询。优先补齐逐月parentSales/parentSalesAmount、核心词searchVolume、评论、关键词搜索量/CPC和近7日流量。
+先核实实时inputSchema支持的字段、月份和批量上限。只缺销售额时只规划缺失parentSalesAmount，月份缩至实际缺口；没有筛选参数的接口只请求仍缺数据的商品，并注明接口返回完整记录。请求数少不代表扣费少，批量选择参考同工具同站点同参数实际账单；收费规则不明时不猜固定单价、不额外付费探测、不保证节省。父子口径及期间仍分别保留。
 keyword_trend使用MONTH粒度；为了同比，可读取report_requirements.keyword_yoy给出的前一等长期间，其他工具不得扩大研究期。
 关键词先复用keyword_related_list返回的搜索量/CPC/商品数/点击集中度，再按代表家族get_asin_keywords发现流量词；仅对缺失字段批量补查，目标词最多40个、代表家族最多3个，不递归扩词。get_keyword_info提供周搜索量和competitiveDifficulty，不能用competition商品数冒充难度。保留核心输入词，再按相关性、非品牌及搜索需求扩展最多4个词查询月趋势及同比，不对全部候选查历史。某词某来源已经返回空值或失败时，不重复原查询；现有数据仍继续分析。
 get_keyword_analysis_monthly是关键词下竞品分析，不能替代关键词搜索量趋势。asin_list.monthlySalesScope=representative_variant不能填成父体销量；先检查实时工具是否有父体近30天指标，无法获取必须说明。
@@ -928,15 +943,16 @@ REPORT_CONTRACT += reference_template_contract()
 
 # The compiler already owns factual tables/metrics/charts. Keep their verbose
 # legacy schema for historical replay, but stop making the writer duplicate it.
-REPORT_WRITING_CONTRACT = """按固定八章编写完整、有证据的分析，保留每章具体发现、解释和决策影响，不压缩为摘要。第九、第十章不展示也不生成正文，缺口与审计仍由程序保留。
-返回JSON {"headline":"判断标题","summary":"总体判断","verdict":"推荐|谨慎|不推荐|证据不足",
-"sections":[{"chapter":"decision|scope|sales|demand|competitors|reviews|traffic|strategy","title":"发现","body":"分析正文","refs":["C001#/真实路径"]}],
+REPORT_WRITING_CONTRACT = """按固定八章编写简明、有证据、直接面向读者的成品报告。每章至多2个关键发现，不重复图表数字；summary限120字。第九、第十章不展示也不生成正文，缺口与审计仍由程序保留。
+返回JSON {"headline":"判断标题","summary":"一句总体判断及最关键限制","verdict":"推荐|谨慎|不推荐|证据不足",
+"sections":[{"chapter":"decision|scope|sales|demand|competitors|reviews|traffic|strategy","title":"具体发现，避免重复章节名","brief":{"conclusion":"一句结论，最多180字","evidence":"最关键证据及其含义，最多260字","action":"可执行建议，最多180字；不适用可留空","caveat":"影响本结论的关键限制，最多180字；没有可留空"},"body":"确需补充的口径细节，可省略或留空","refs":["C001#/真实路径"]}],
 "voc":[{"topic":"主题","positive_refs":["原始评论对象引用"],"negative_refs":["原始评论对象引用"]}],
 "tables":[{"slot":"decision或review_opportunities","chapter":"decision或reviews","title":"表名","columns":[{"key":"列key","label":"列名"}],"rows":[{"cells":{"列key":{"text":"分析文字不抄写观测数字","refs":["原始引用"]}}}]}],
 "limitations":["具体缺口与限制"]}。
 decision表列为basis,result,meaning；review_opportunities表列为issue,evidence,validation。
 程序自动生成其余数据表、全部固定图表、四项核心指标、商品样本、来源清单、费用、HTML与Markdown；不要重复输出products、charts、highlights、scorecard、family_panel或这些固定数据表。
 依据evidence中的程序事实摘要、评论样本与已有分析写作；每项结论引用其中真实成功来源。不要猜测未发送的字段或宣称逐条全文阅读。缺失不补零，代表变体不冒充家族，全市场与样本不混淆，当前快照不冒充研究期累计。
+禁止输出AI思考、计划、自问自答和技术执行叙述，如“我需要”“接下来我将”“已发送证据”“程序提供”。不要反复解释数据如何采集；限制集中在caveat或limitations，必须保留会改变判断的边界。不为精简而丢弃反证、不把相关性写成因果、不把样本外推为全市场。不必填满所有建议，避免空泛套话。
 竞品章节保留父子体口径说明和slot=new_entries的新入场分析。关键词投放建议写在traffic正文，不需逐行重抄关键词。
 阶段性报告同样分析所有有效证据，明确覆盖缺口，不能将未取得写成不存在。
 """

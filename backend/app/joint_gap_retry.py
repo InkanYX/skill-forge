@@ -33,6 +33,30 @@ def empty_result(call):
     return False
 
 
+def incomplete_history(call):
+    """Successful is not complete: require every requested metric/month.
+
+    Only an explicit monthRange is eligible. A real zero counts as coverage.
+    Existing billing, consent and once-per-round guards still apply.
+    """
+    if call.get('provider') != 'sellersprite' or call.get('tool') != 'asin_sales_trend': return False
+    from app.joint_report_data import months, number
+    import re
+    args = call.get('arguments') or {}
+    window = args.get('monthRange') or {}
+    start, end = str(window.get('startDate', ''))[:7], str(window.get('endDate', ''))[:7]
+    if not all(re.fullmatch(r'\d{4}-(0[1-9]|1[0-2])', m) for m in (start, end)) or start > end: return False
+    expected = set(months(start, end))
+    series = (call.get('response') or {}).get('series')
+    if not isinstance(series, dict): return False
+    metrics = [m for m in args.get('metrics', []) if m in ('parentSales', 'parentSalesAmount')]
+    for metric in metrics:
+        values = series.get(metric)
+        covered = {str(p.get('date', ''))[:7] for p in values if isinstance(p, dict) and number(p.get('value')) is not None} if isinstance(values, list) else set()
+        if expected - covered: return True
+    return False
+
+
 def eligible(call):
     if call.get('resolution') or call.get('gap_retry_of'): return False
     diagnostic = call.get('diagnostic') or {}
@@ -46,7 +70,7 @@ def eligible(call):
     billing = call.get('billing') or raw.get('billing') or {}
     amount = billing.get('chargedUnits') if call.get('provider') == 'sellersprite' else billing.get('cost_credits', raw.get('cost_credits'))
     if type(amount) not in (int, float) or not math.isfinite(amount) or amount < 0: return False
-    if call.get('status') == 'succeeded': return empty_result(call)
+    if call.get('status') == 'succeeded': return empty_result(call) or incomplete_history(call)
     if call.get('status') != 'failed': return False
     from app.joint_source_status import source_failure
     error = source_failure(raw, call.get('tool'))
@@ -59,7 +83,8 @@ def prepare(result):
     calls = [c for c in result.get('calls', []) if c.get('collection_round', 0) == round_number]
     latest = {call_key(c): c for c in calls}
     retried = {call_key(c) for c in calls if c.get('gap_retry_of')}
-    result['gap_retry_candidates'] = [c['id'] for key, c in latest.items() if key not in retried and eligible(c)]
+    origins = {c['gap_retry_of'] for c in calls if c.get('gap_retry_of')}
+    result['gap_retry_candidates'] = [c['id'] for key, c in latest.items() if key not in retried and c['id'] not in origins and eligible(c)]
     result['gap_retry_summary'] = {'eligible': len(result['gap_retry_candidates']), 'limit_per_query': 1}
 
 
@@ -70,8 +95,14 @@ def next_retry(config, result, catalogs):
     latest = {call_key(c): c for c in result.get('calls', []) if c.get('collection_round', 0) == round_number}
     for call in result.get('calls', []):
         if call['id'] not in candidates or latest.get(call_key(call)) is not call or not eligible(call): continue
+        if any(c.get('gap_retry_of') == call['id'] and c.get('collection_round', 0) == round_number for c in result.get('calls', [])): continue
         provider, tool = call.get('provider'), call.get('tool')
         if tool not in catalogs.get(provider, {}): continue
+        schema = catalogs[provider][tool].get('inputSchema', {})
+        if call.get('status') == 'succeeded' and tool == 'asin_sales_trend' and incomplete_history(call):
+            from app.joint_collection_policy import narrow_history
+            call = narrow_history(config, result, call, schema)
+            if call is None: continue
         diagnostic = call.get('diagnostic') or {}
         if diagnostic.get('error_type') == 'rate_limit':
             try:
@@ -83,7 +114,7 @@ def next_retry(config, result, catalogs):
                     continue
             except (ValueError, TypeError, KeyError): continue
         try:
-            guard_call(config, result, 'enrichment', provider, tool, call.get('arguments', {}), catalogs[provider][tool].get('inputSchema', {}))
+            guard_call(config, result, 'enrichment', provider, tool, call.get('arguments', {}), schema)
         except ValueError: continue  # sample/site/period may have changed
         return call
     return None

@@ -5,6 +5,17 @@ from app.joint_report_context import take_groups
 from app.joint_report_data import records
 
 
+def planning_catalogs(catalogs):
+    """Keep tool intent and exact live parameter schemas; omit display/output metadata.
+
+    Validation and execution continue to use the original catalog. Never trim
+    inputSchema recursively: refs, enums, defaults and vendor fields can matter.
+    """
+    fields = ('name', 'title', 'description', 'inputSchema', 'annotations')
+    return {provider: {name: {key: tool[key] for key in fields if key in tool}
+                       for name, tool in tools.items()} for provider, tools in catalogs.items()}
+
+
 def compact_requirements(checklist):
     return [{k: v for k, v in item.items() if k != 'missing'} | {
         'missing': item['missing'][:12], 'missing_count': len(item['missing']),

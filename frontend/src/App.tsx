@@ -21,6 +21,7 @@ import CompetitorMonitor from './CompetitorMonitor';
 import KeywordRankings from './KeywordRankings';
 import MaterialRegistry from './MaterialRegistry';
 import SalesAnalysis from './SalesAnalysis';
+import HistoricalAds from './HistoricalAds';
 import { CreationSkillProvider } from './CreationSkillContext';
 import { rememberCreation } from './resumeCreation';
 import { useStudioMotion } from './useStudioMotion';
@@ -36,6 +37,7 @@ const pages = [
   { id: 'keywords', href: '#/keywords', title: '关键词排名' },
   { id: 'materials', href: '#/materials', title: '料号管理' },
   { id: 'sales-analysis', href: '#/sales-analysis', title: '销售与广告分析' },
+  { id: 'historical-ads', href: '#/historical-ads', title: '历史广告分析' },
   { id: 'products', href: '#/products', title: '产品资料' },
   { id: 'planning', href: '#/planning', title: '图片策划' },
   { id: 'ecom-single', href: '#/ecom-single', title: '单张商品图设计' },
@@ -53,7 +55,7 @@ const pages = [
 const navigationGroups = [
   { id: 'creation', title: '内容创作', ids: ['products', 'planning', 'ecom-single', 'studio', 'recolor', 'library'] },
   { id: 'research', title: '市场调研', ids: ['market-research', 'market', 'category-research', 'keywords', 'monitor'] },
-  { id: 'sales', title: '商品与销售', ids: ['materials','sales-analysis'] },
+  { id: 'sales', title: '商品与销售', ids: ['materials','sales-analysis','historical-ads'] },
   { id: 'team', title: '团队资产', ids: ['team', 'showcases', 'learning', 'skills'] },
   { id: 'settings', title: '系统设置', ids: ['settings', 'members', 'admin'] },
 ];
@@ -64,6 +66,7 @@ const navigationIcons: Record<string, string> = {
   recolor: 'M12 3a9 9 0 1 0 0 18h2a2 2 0 0 0 1-4c-2-1-1-3 1-3h2a3 3 0 0 0 3-3 9 9 0 0 0-9-8ZM7 10h.01M10 7h.01M15 7h.01',
   'category-research': 'M4 4h16v12H9l-5 5V4ZM8 8h8M8 12h5',
   'sales-analysis': 'M3 3v18h18M7 16l4-5 4 2 5-8M17 5h3v3',
+  'historical-ads': 'M3 5h18v15H3ZM3 9h18M7 2v6M17 2v6M7 13h3M7 16h7',
   materials: 'M4 4h16v16H4ZM4 9h16M9 9v11M13 13h4M13 17h4',
   admin: 'M12 3 3 7v5c0 5 9 9 9 9s9-4 9-9V7l-9-4ZM8 12l3 3 5-6',
   market: 'M3 3v18h18M7 15l4-5 4 3 5-8M16 5h4v4',
@@ -109,6 +112,7 @@ function currentPage() {
   if (hash === '#/keywords') return 'keywords';
   if (hash === '#/materials') return 'materials';
   if (hash === '#/sales-analysis') return 'sales-analysis';
+  if (hash === '#/historical-ads') return 'historical-ads';
   if (hash === '#/members') return 'members';
   if (hash === '#/admin') return 'admin';
   if (hash === '#/planning') return 'planning';
@@ -191,6 +195,7 @@ function WorkspaceApp() {
           {page === 'keywords' && <KeywordRankings route={route} />}
           {page === 'materials' && <MaterialRegistry />}
           {page === 'sales-analysis' && <SalesAnalysis />}
+          {page === 'historical-ads' && <HistoricalAds />}
           {page === 'members' && <MemberManagement />}
           {page === 'admin' && (user.role === 'admin' ? <AdminCenter /> : <p role="alert">仅管理员可以访问管理中心。</p>)}
           {page === 'studio' && <CreationSkillProvider><ImageCreation route={route} /></CreationSkillProvider>}

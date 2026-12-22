@@ -11,7 +11,7 @@ TABLES = (
     ('decision', 'decision', '判断依据', ('basis', '判断依据'), ('result', '结果'), ('meaning', '含义')),
     ('monthly_sales', 'sales', '市场与已选家族逐月销量', ('month', '月份'), ('market_sales', '市场统计总销量／件'), ('market_revenue', '市场统计总销售额／美元'), ('sales', '已覆盖家族销量合计／件'), ('revenue', '已覆盖家族收入／美元'), ('families', '有数据家族数'), ('coverage', '家族覆盖／已选总数'), ('fixed_sales', '固定完整家族销量／件')),
     ('keyword_demand', 'demand', '核心词搜索需求对照', ('keyword', '词'), ('current', '研究期搜索量'), ('previous', '前一等长期间'), ('yoy', '同比'), ('last', '末月搜索量'), ('peak', '研究期峰值')),
-    ('competitor_compare', 'competitors', '头部竞品：双源估算对照', ('brand_asin', '品牌／代表ASIN'), ('price', '报价'), ('xiyou_sales', '西柚近30天'), ('seller_sales', '卖家精灵近期'), ('rating_reviews', '评分／评论数'), ('rank', '小类排名')),
+    ('competitor_compare', 'competitors', '已选竞品对照（保留来源口径）', ('brand_asin', '品牌／代表ASIN'), ('price', '报价'), ('xiyou_sales', '西柚近30天'), ('seller_sales', '卖家精灵近期'), ('rating_reviews', '评分／评论数'), ('rank', '小类排名')),
     ('parent_history', 'competitors', '历史复核也证明了父子体口径的重要性', ('asin', '核验ASIN'), ('parent_sales', '研究期父体销量'), ('child_sales', '研究期子体销量'), ('changes', '历史父体变动记录')),
     ('review_opportunities', 'reviews', '评论证据与产品验证方向', ('issue', '问题'), ('evidence', '具体评论证据（研究期）'), ('validation', '产品验证方向')),
     ('keywords', 'traffic', '当前关键词与流量：先拿精准需求', ('keyword', '关键词'), ('searches', '月搜索量'), ('weekly', '周搜索量'), ('cpc', 'CPC／美元'), ('difficulty', '竞争难度'), ('competition', '竞争商品数'), ('click_share', '点击集中度／%'), ('period', '来源与统计日期'), ('advice', '建议')),
@@ -25,13 +25,13 @@ TABLES = (
 )
 COMPILED_SLOTS = {'market_structure', 'market_concentration', 'entry_profiles', 'entry_barriers', 'keyword_depth'}
 METRICS = (
-    ('recent_sales', '市场近30天统计总销量', '件'),
-    ('recent_revenue', '市场近30天统计总销售额', '美元'),
+    ('recent_sales', '所选家族总销量', '件'),
+    ('recent_revenue', '所选家族总销售额', '美元'),
     ('keyword_yoy', '核心词年搜索量同比', '%'),
     ('cr5', '样本前5家族销量占比', '%'),
 )
 VISUALS = (
-    ('sales_history', '月度销量：类目市场与已选家族', '件'),
+    ('sales_history', '月度销量：小类总量与已选家族', '件'),
     ('keyword_history', '核心词月搜索量 · 卖家精灵', '次数'),
     ('brand_share', '品牌近期销量占比 · 仅观察样本', '%'),
 )
@@ -40,7 +40,7 @@ VISUALS = (
 def contract():
     return '\n固定模板版本：' + PROFILE + '''。不得自行增删报表板块或更换指标口径。
 charts增加slot：sales_history（总市场来源类目统计与代表家族两条曲线）、keyword_history（输入词与最多4个扩展核心词月搜索量）、brand_share（品牌样本销量百分比，不能用商品数代替）。
-highlights增加slot：recent_sales,recent_revenue,keyword_yoy,cr5。市场近30天销量和销售额由程序绑定category_report_detail真实统计，模型不填写；ASIN样本不冒充市场总量。
+highlights增加slot：recent_sales,recent_revenue,keyword_yoy,cr5。前两项由程序按所选样本去重家族，绑定研究期逐月销量和销售额合计，模型不填写；缺失不补零，标明实际覆盖。类目市场数据另作对照，不替代所选家族合计。
 tables增加slot并严格使用下列key；每张表均返回，缺失字段为null，无对应证据rows为空数组。不要把表格数据写成散文。
 ''' + '\n'.join(f'{s[0]}（{s[1]}）：' + ', '.join(f'{k}={label}' for k, label in s[3:]) for s in TABLES if s[0] not in COMPILED_SLOTS) + '''
 market_structure,market_concentration,entry_profiles,entry_barriers,keyword_depth表和图由程序绑定，模型不用重抄，只在章节中解释市场结构、新品门槛、关键词深度证据的决策含义，不按缺失值编造结论。

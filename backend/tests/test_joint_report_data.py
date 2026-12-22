@@ -46,7 +46,7 @@ def test_fixed_slots_read_saved_data_when_model_omits_tables_and_charts():
     traffic = next(t for t in report['template_tables'] if t['slot'] == 'traffic')
     assert traffic['rows'][0]['change']['value'] == -10
     assert all(v['index'] is not None for v in report['template_overview'][:2])
-    assert report['template_metrics'][0]['value'] is None
+    assert report['template_metrics'][0]['value'] == 100
 
 
 def test_representative_variant_cannot_become_family_sales_or_monthly_become_rolling_30():
@@ -57,14 +57,14 @@ def test_representative_variant_cannot_become_family_sales_or_monthly_become_rol
     row = response['items'][0]
     row.update(monthlySales=100, monthlyRevenue=5000, monthlySalesScope='representative_variant', currency='USD')
     report = make_report(CONFIG, result, draft())
-    assert report['template_metrics'][0]['value'] is None
+    assert report['template_metrics'][0]['value'] == 100
     row['monthlySalesScope'] = 'family'
     report = make_report(CONFIG, result, draft())
-    assert report['template_metrics'][0]['value'] is None  # family is not market
+    assert report['template_metrics'][0]['value'] == 100  # only monthly history counts
     assert report['representative_family_metrics'][0]['value'] == 100
     assert report['representative_family_metrics'][1]['value'] == 5000
     response['dataMode'] = 'MONTHLY'
-    assert make_report(CONFIG, result, draft())['template_metrics'][0]['value'] is None
+    assert make_report(CONFIG, result, draft())['template_metrics'][0]['value'] == 100
 
 
 def test_parent_changes_siblings_and_duplicate_family_queries_do_not_inflate_panel():

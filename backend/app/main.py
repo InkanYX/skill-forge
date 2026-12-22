@@ -42,6 +42,8 @@ from app.keyword_rankings import build_keyword_router, KeywordWorker
 from app.keyword_trends import build_trend_router
 from app.material_registry import build_material_router
 from app.sales_analysis import build_sales_router
+from app.historical_ads import build_historical_ads_router
+from app.historical_ads_worker import HistoricalAdWorker
 from app.inbound_events import RECEIVER_PATH, build_inbound_router
 from app.category_research import build_category_router, CategoryWorker
 from app.competitor_monitor import build_monitor_router
@@ -87,11 +89,14 @@ def create_app(data_dir: Path | None = None, probe=probe_models, db_url: str | N
         keyword_worker = None
         category_worker = None
         monitor_worker = None
+        historical_worker = None
         if engine and (start_image_worker if start_category_worker is None else start_category_worker):
             if os.environ.get('SKILL_FORGE_CATEGORY_EXTERNAL_WORKER') != '1' and inspect_database(engine).has_table('category_studies'):
                 category_worker = CategoryWorker(image_store)
         if engine and start_image_worker:
             try:
+                if inspect_database(engine).has_table('historical_ad_imports'):
+                    historical_worker = HistoricalAdWorker(engine, directory)
                 if inspect_database(engine).has_table('market_queries'):
                     market_worker = MarketWorker(engine, image_store)
                 if inspect_database(engine).has_table('keyword_pages'):
@@ -107,7 +112,9 @@ def create_app(data_dir: Path | None = None, probe=probe_models, db_url: str | N
         if keyword_worker: keyword_worker.start()
         if category_worker: category_worker.start()
         if monitor_worker: monitor_worker.start()
+        if historical_worker: historical_worker.start()
         yield
+        if historical_worker: historical_worker.stop()
         if monitor_worker: monitor_worker.stop()
         if category_worker: category_worker.stop()
         if keyword_worker: keyword_worker.stop()
@@ -128,6 +135,20 @@ def create_app(data_dir: Path | None = None, probe=probe_models, db_url: str | N
 
     @application.middleware("http")
     async def local_origin_guard(request: Request, call_next):
+        if request.url.path.startswith('/api/historical-ads'):
+            origin=request.headers.get('origin')
+            allowed=set(filter(None,os.environ.get('SKILL_FORGE_ALLOWED_ORIGINS','').split(','))) | {f'http://{host}:{port}' for host in ('localhost','127.0.0.1') for port in (5173,8000)}
+            if origin and origin not in allowed:
+                return JSONResponse(status_code=403,content={'detail':'不允许此网页来源访问历史广告。'})
+            if request.method in ('POST','PUT'):
+                length=request.headers.get('content-length','')
+                chunk=request.url.path.endswith('/chunk')
+                limit=8*1024*1024 if chunk else (2*1024*1024 if request.url.path.endswith(('/word-lists','/keyword-export')) else 64000)
+                if not length.isdecimal() or int(length)>limit:
+                    return JSONResponse(status_code=413,content={'detail':'上传分片最多 8 MiB，配置请求最多 64 KB。'})
+                kind=request.headers.get('content-type','').split(';')[0]
+                if kind!=('application/octet-stream' if chunk else 'application/json'):
+                    return JSONResponse(status_code=415,content={'detail':'请求内容格式不正确。'})
         if request.url.path.startswith('/api/competitor-monitor'):
             origin=request.headers.get('origin')
             allowed=set(filter(None,os.environ.get('SKILL_FORGE_ALLOWED_ORIGINS','').split(','))) | {f'http://{host}:{port}' for host in ('localhost','127.0.0.1') for port in (5173,8000)}
@@ -218,6 +239,8 @@ def create_app(data_dir: Path | None = None, probe=probe_models, db_url: str | N
             response.headers['Cache-Control'] = 'no-store'
         if request.url.path.startswith('/api/competitor-monitor'):
             response.headers['Cache-Control'] = 'no-store'
+        if request.url.path.startswith('/api/historical-ads'):
+            response.headers['Cache-Control'] = 'no-store'
         return response
 
     @application.exception_handler(RequestValidationError)
@@ -264,6 +287,7 @@ def create_app(data_dir: Path | None = None, probe=probe_models, db_url: str | N
     application.include_router(build_trend_router(engine))
     application.include_router(build_material_router(engine, directory))
     application.include_router(build_sales_router(engine, directory))
+    application.include_router(build_historical_ads_router(engine, directory,image_store))
     application.include_router(build_inbound_router(engine))
     application.include_router(build_category_router(image_store))
     application.include_router(build_monitor_router(engine, directory))

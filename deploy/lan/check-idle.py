@@ -48,6 +48,10 @@ def main():
                 from app.competitor_monitor_models import MonitorDiscovery
                 counts['monitor_discoveries'] = session.scalar(select(func.count()).select_from(MonitorDiscovery).where(
                     MonitorDiscovery.status.in_(('queued', 'running', 'waiting_for_verification'))))
+            if inspect(engine).has_table('historical_ad_imports'):
+                from app.historical_ads_models import HistoricalImport
+                counts['historical_ad_imports'] = session.scalar(select(func.count()).select_from(HistoricalImport).where(
+                    HistoricalImport.status.in_(('queued', 'processing'))))
         print(json.dumps({"active_or_queued": counts}))
         return 1 if any(counts.values()) else 0
     finally:

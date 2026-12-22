@@ -135,7 +135,8 @@ def make_report(config, result, draft):
         if not refs: continue
         for ref in refs: evidence_ref(calls, ref)
         sections.append({'title': str(section.get('title', ''))[:160], 'chapter': section.get('chapter'), 'slot': section.get('slot'),
-                         'body': str(section.get('body', ''))[:24000], 'refs': refs})
+                         'body': str(section.get('body', ''))[:24000], 'refs': refs,
+                         **({'brief': section['brief']} if section.get('brief') else {})})
     if not sections:
         issues.append({'path': 'report.sections', 'message': '分析结论缺少可核实的来源。', 'reference': None})
     voc, total_review_ids = [], set()

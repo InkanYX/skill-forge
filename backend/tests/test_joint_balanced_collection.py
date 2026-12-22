@@ -60,7 +60,7 @@ def test_variant_observations_remain_separate_from_family_totals_and_display_as_
     call['response']['items'][0].update(monthlySales=120, monthlyRevenue=8000,
         monthlySalesScope='representative_variant', currency='USD', price=99)
     report = make_report(CONFIG, result, draft())
-    assert report['template_metrics'][0]['value'] is None
+    assert report['template_metrics'][0]['value'] == 100  # historical family sales, not variant snapshot
     metric = report['observed_variant_metrics'][0]
     assert metric['value'] == 120 and '代表变体' in metric['label']
     assert report['observed_variant_metrics'][1]['value'] == 8000  # not 120*99

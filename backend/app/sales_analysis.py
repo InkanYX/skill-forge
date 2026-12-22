@@ -71,13 +71,16 @@ class SalesFact(Base):
 
 FIELDS = {
     'ads': {
-        'date':['日期','Date'], 'asin':['广告ASIN','Advertised ASIN'],
-        'seller_sku':['广告SKU','Advertised SKU','Seller SKU','online_sku'],
+        'term':['搜索词','Customer search term','Search term'],
+        'date':['日期','Date','日期范围','Date range'],
+        'asin':['广告ASIN','Advertised ASIN','推广的商品编号','Advertised product ID','Advertised product ASIN'],
+        'seller_sku':['广告SKU','Advertised SKU','Seller SKU','online_sku','推广的商品 SKU','Advertised product SKU','SKU'],
         'campaign':['广告活动名称','Campaign Name'], 'ad_group':['广告组名称','Ad Group Name'],
-        'portfolio':['广告组合名称','Portfolio Name'], 'marketplace':['国家/地区','Country'],
-        'currency':['货币','Currency'], 'impressions':['展示量','Impressions'], 'clicks':['点击量','Clicks'],
-        'spend':['花费','Spend'], 'ad_sales':['7天总销售额','7 Day Total Sales'],
-        'ad_orders':['7天总订单数(#)','7 Day Total Orders (#)'], 'ad_units':['7天总销售量(#)','7 Day Total Units (#)']},
+        'portfolio':['广告组合名称','Portfolio Name'], 'marketplace':['国家/地区','Country','推广的商品站点','Advertised product marketplace'],
+        'currency':['货币','Currency','预算货币','Budget currency'], 'impressions':['展示量','Impressions'], 'clicks':['点击量','Clicks'],
+        'spend':['花费','Spend','总成本','Total cost','Cost'], 'ad_sales':['7天总销售额','7 Day Total Sales','销售额','Sales'],
+        'ad_orders':['7天总订单数(#)','7 Day Total Orders (#)','购买量','Purchases'],
+        'ad_units':['7天总销售量(#)','7 Day Total Units (#)','已售商品数量','Units sold']},
     'business': {
         'parent_asin':['（父）ASIN','(Parent) ASIN'], 'asin':['（子）ASIN','(Child) ASIN','ASIN'],
         'seller_sku':['SKU','Seller SKU','online_sku'], 'title':['标题','Title'],
@@ -85,7 +88,7 @@ FIELDS = {
         'units':['已订购商品数量','Units Ordered'], 'sales':['已订购商品销售额','Ordered Product Sales'],
         'orders':['订单商品总数','Total Order Items']}}
 METRICS = {'sales':'销售额','units':'订购数量','orders':'订单商品总数','sessions':'会话数','page_views':'页面浏览量',
-           'spend':'广告花费','ad_sales':'7天广告归因销售额','ad_orders':'7天广告归因订单','ad_units':'7天广告归因销量',
+           'spend':'广告花费','ad_sales':'广告归因销售额','ad_orders':'广告归因订单','ad_units':'广告归因销量',
            'impressions':'展示量','clicks':'点击量','ctr':'CTR','cpc':'CPC','acos':'ACOS','roas':'ROAS','unit_session_rate':'商品会话转化率','promotion_ratio':'推广占比'}
 BASE_METRICS = {'business':('sales','units','orders','sessions','page_views'),
                 'ads':('spend','ad_sales','ad_orders','ad_units','impressions','clicks')}
@@ -94,27 +97,65 @@ GROUPS = {'sales':'销售','asin':'ASIN','parent_asin':'父 ASIN','seller_sku':'
           'department':'部门','team':'团队','group':'小组','account':'店铺账号','marketplace':'站点','campaign':'广告活动','uploader':'报表上传者'}
 COUNTRIES = {'美国':'US','United States':'US','加拿大':'CA','英国':'UK','德国':'DE','法国':'FR','意大利':'IT','西班牙':'ES','日本':'JP','澳大利亚':'AU'}
 MONEY = {'US':'USD','CA':'CAD','UK':'GBP','DE':'EUR','FR':'EUR','IT':'EUR','ES':'EUR','JP':'JPY','AU':'AUD'}
+MARKETPLACE_DOMAINS = {'COM':'US','CA':'CA','CO.UK':'UK','DE':'DE','FR':'FR','IT':'IT','ES':'ES','CO.JP':'JP','COM.AU':'AU'}
 DIMENSION_CHAINS = [('department','team','group','sales'),('account','marketplace','link_name','asin','seller_sku'),
                     ('product_type','series','branch','spu','size')]
 
 
 def mapping(kind, headers):
-    return {key:next((i for i,h in enumerate(headers) if norm(h) in {norm(v) for v in names}),-1)
-            for key,names in FIELDS[kind].items()}
+    # Prefer full semantic names. A bilingual header may contain either name,
+    # but generic substring matching would confuse parent IDs and halo sales.
+    result={}
+    for key,names in FIELDS[kind].items():
+        aliases={norm(v) for v in names}
+        exact=[i for i,h in enumerate(headers) if norm(h) in aliases]
+        bilingual=[i for i,h in enumerate(headers)
+                   if any(norm(part) in aliases for part in re.split(r'\s*[-—–|｜\n]\s*',str(h)) if part.strip())]
+        candidates=exact or bilingual
+        result[key]=candidates[0] if len(candidates)==1 else -1
+    return result
+
+
+def marketplace_code(raw):
+    text=str(raw).strip()
+    upper=text.upper()
+    if upper.startswith('AMAZON.'):
+        return MARKETPLACE_DOMAINS.get(upper[7:],upper)
+    return COUNTRIES.get(text,COUNTRIES.get(upper,upper))
 
 
 def report_kind(headers):
-    if mapping('ads',headers)['date']>=0 and mapping('ads',headers)['spend']>=0: return 'ads'
+    ads=mapping('ads',headers)
+    if ads['date']>=0 and ads['spend']>=0 and any(ads[k]>=0 for k in ('asin','seller_sku')): return 'ads'
     if mapping('business',headers)['sales']>=0 and any(mapping('business',headers)[k]>=0 for k in ('asin','seller_sku')): return 'business'
     return ''
 
 
 def as_date(raw):
     text=str(raw).strip()
+    chinese=re.fullmatch(r'(\d{4})年(\d{1,2})月(\d{1,2})日?',text)
+    if chinese:
+        try:return date(*map(int,chinese.groups())).isoformat()
+        except ValueError:raise ValueError('日期格式应为有效的年、月、日。') from None
     for fmt in ('%Y-%m-%d','%Y-%m-%d %H:%M:%S','%Y/%m/%d','%m/%d/%Y'):
         try:return datetime.strptime(text,fmt).date().isoformat()
         except ValueError:pass
     raise ValueError('日期格式应为 YYYY-MM-DD。')
+
+
+def ad_daily_date(raw):
+    """Accept daily exports, including a same-day range; never invent daily totals."""
+    text=str(raw).strip()
+    try:return as_date(text)
+    except ValueError:pass
+    parts=re.split(r'\s+(?:-|—|–|to)\s+|\s*[至到~～]\s*',text,flags=re.I)
+    if len(parts)!=2:
+        raise ValueError('广告日期无法识别，请使用包含完整年月日的按日报表。')
+    first,last=(as_date(part) for part in parts)
+    if first>last:raise ValueError('广告日期范围的开始日期不能晚于结束日期。')
+    if first!=last:
+        raise ValueError(f'本行是 {first} 至 {last} 的多日汇总，无法还原每日数据；请在亚马逊选择“每日”时间粒度重新导出，不会将总金额摊入或重复计入每天。')
+    return first
 
 
 def filename_period(filename):
@@ -339,6 +380,40 @@ def serialize_report(row,user):
         'metadata':json.loads(row.metadata_json),'report':json.loads(row.report),'can_edit':row.owner_id==user['id']}
 
 
+def describe_sales_sheets(sheets,filename,index):
+    details=[]
+    for sheet in sheets:
+        kind=report_kind(sheet['headers']);maps=mapping(kind,sheet['headers']) if kind else {}
+        dates=set();accounts=set();sites=set();currencies=set();date_errors=[]
+        for row in sheet['rows']:
+            values=row['values'];data={k:values[i].strip() if 0<=i<len(values) else '' for k,i in maps.items()}
+            if kind=='ads':
+                try:dates.add(ad_daily_date(data.get('date','')))
+                except ValueError as error:date_errors.append({'row':row['row'],'message':str(error)})
+            if data.get('currency'):currencies.add(data['currency'].upper())
+            if data.get('marketplace'):sites.add(marketplace_code(data['marketplace']))
+            for link in (index['by_sku'].get(data.get('seller_sku',''),[]) or index['by_asin'].get(data.get('asin','').upper(),[])):
+                d=index['data'][link.id]
+                accounts.add(d['account']);sites.add(d['marketplace'])
+        metadata={'account':next(iter(accounts)) if len(accounts)==1 else '',
+                  'marketplace':next(iter(sites)) if len(sites)==1 else '',
+                  'currency':next(iter(currencies)) if len(currencies)==1 else '',
+                  'start':min(dates) if dates else '', 'end':max(dates) if dates else ''}
+        if not metadata['currency'] and metadata['marketplace'] in MONEY:metadata['currency']=MONEY[metadata['marketplace']]
+        suggested_period=filename_period(filename) if kind=='business' else None
+        if suggested_period:metadata.update({k:suggested_period[k] for k in ('start','end')})
+        if kind=='business':metadata['period_mode']='week' if not suggested_period or (date.fromisoformat(metadata['end'])-date.fromisoformat(metadata['start'])).days==6 else 'custom'
+        if kind=='ads':
+            date_basis='逐行每日日期（不使用文件名作为广告统计日期）'
+            if date_errors:date_basis+=f'；{len(date_errors)} 行无法作为每日数据导入：'+date_errors[0]['message']
+        else:date_basis=suggested_period['basis'] if suggested_period else '未识别明确统计周期，页面默认建议上一个完整周，请按源表实际范围确认或自定义'
+        details.append({'sheet':sheet['name'],'kind':kind,'headers':sheet['headers'],'mapping':maps,
+                        'rows':len(sheet['rows']),'sample':[r['values'] for r in sheet['rows'][:3]],'suggested':metadata,
+                        'date_basis':date_basis,'date_errors':date_errors[:10],
+                        'context_basis':'账号/站点来自既有 ASIN 或 online_sku 对应关系；币种为源表或站点建议，请确认。'})
+    return details
+
+
 def sales_selection(sheet,settings,index):
     if set(settings.mapping)-set(FIELDS[settings.kind]) or any(i < -1 or i>=len(sheet['headers']) for i in settings.mapping.values()):
         raise HTTPException(422,'列映射无效。')
@@ -374,10 +449,14 @@ def parse_rows(sheet,settings,index):
         try:
             if not data.get('asin') and not data.get('seller_sku'):raise ValueError('ASIN 和 Seller SKU 均为空。')
             metrics={key:number(data.get(key,''),key) for key in BASE_METRICS[settings.kind]}
-            first,last=(as_date(data['date']),)*2 if settings.kind=='ads' else (start,end)
+            first,last=(ad_daily_date(data['date']),)*2 if settings.kind=='ads' else (start,end)
             if data.get('currency') and data['currency'].upper()!=settings.currency:raise ValueError('本行币种与批次币种不一致，请分别导入。')
-            if data.get('marketplace') and COUNTRIES.get(data['marketplace'],data['marketplace']).upper()!=settings.marketplace.upper():raise ValueError('本行国家/地区与批次站点不一致。')
+            if data.get('marketplace') and marketplace_code(data['marketplace'])!=settings.marketplace.upper():raise ValueError('本行国家/地区与批次站点不一致。')
+            if settings.kind=='ads':
+                header=sheet['headers'][settings.mapping['ad_sales']]
+                data['_ad_attribution_basis']='7_day' if norm(header) in {norm(v) for v in ('7天总销售额','7 Day Total Sales')} else 'source_report'
             identifiers={k:data.get(k,'') for k in ('asin','seller_sku','parent_asin','campaign','ad_group','portfolio')}
+            if settings.kind=='ads' and data.get('term'):identifiers['term']=' '.join(data['term'].casefold().split())
             identity=digest([settings.kind,settings.account,settings.marketplace.upper(),settings.currency,first,last,identifiers])
             if identity in seen:
                 if seen[identity]!=metrics:raise ValueError('相同粒度存在不同指标，需核对源表，未自动相加。')
@@ -491,36 +570,9 @@ def build_sales_router(engine,directory):
         extension=Path(file.filename or '').suffix.lower()
         if extension not in ('.xlsx','.xls'):raise HTTPException(422,'请上传 XLSX 或 XLS 报表。')
         sheets=read_sales_workbook(raw);identifier=str(uuid4());root.mkdir(parents=True,exist_ok=True)
-        details=[]
         with Session(engine) as session:
             index=registry(session)
-            for sheet in sheets:
-                kind=report_kind(sheet['headers']);maps=mapping(kind,sheet['headers']) if kind else {}
-                dates=set();accounts=set();sites=set();currencies=set()
-                for row in sheet['rows']:
-                    values=row['values'];data={k:values[i] if 0<=i<len(values) else '' for k,i in maps.items()}
-                    if data.get('date'):
-                        try:dates.add(as_date(data['date']))
-                        except ValueError:pass
-                    if data.get('currency'):currencies.add(data['currency'].upper())
-                    if data.get('marketplace'):sites.add(COUNTRIES.get(data['marketplace'],data['marketplace']).upper())
-                    for link in (index['by_sku'].get(data.get('seller_sku',''),[]) or index['by_asin'].get(data.get('asin','').upper(),[])):
-                        d=index['data'][link.id]
-                        accounts.add(d['account']);sites.add(d['marketplace'])
-                metadata={'account':next(iter(accounts)) if len(accounts)==1 else '',
-                          'marketplace':next(iter(sites)) if len(sites)==1 else '',
-                          'currency':next(iter(currencies)) if len(currencies)==1 else '',
-                          'start':min(dates) if dates else '', 'end':max(dates) if dates else ''}
-                if not metadata['currency'] and metadata['marketplace'] in MONEY:
-                    metadata['currency']=MONEY[metadata['marketplace']]
-                suggested_period=filename_period(file.filename) if kind=='business' else None
-                if suggested_period:metadata.update({k:suggested_period[k] for k in ('start','end')})
-                if kind=='business':
-                    metadata['period_mode']='week' if not suggested_period or (date.fromisoformat(metadata['end'])-date.fromisoformat(metadata['start'])).days==6 else 'custom'
-                details.append({'sheet':sheet['name'],'kind':kind,'headers':sheet['headers'],'mapping':maps,
-                                'rows':len(sheet['rows']),'sample':[r['values'] for r in sheet['rows'][:3]],'suggested':metadata,
-                                'date_basis':'逐行日期' if dates else suggested_period['basis'] if suggested_period else '未识别明确统计周期，页面默认建议上一个完整周，请按源表实际范围确认或自定义',
-                                'context_basis':'账号/站点来自既有 ASIN 或 online_sku 对应关系；币种为源表或站点建议，请确认。'})
+            details=describe_sales_sheets(sheets,file.filename,index)
             (root/(identifier+extension)).write_bytes(raw)
             session.add(SalesReport(id=identifier,owner_id=who['id'],author=who.get('display_name') or who['username'],
                 filename=Path(file.filename.replace('\\','/')).name[:255],file_hash=hashlib.sha256(raw).hexdigest(),status='preview',kind='',
@@ -596,7 +648,17 @@ def build_sales_router(engine,directory):
         who=user(request)
         scope=resolve_scope(who,scope)
         with Session(engine) as session:
-            return [serialize_report(r,who) for r in session.scalars(select(SalesReport).order_by(SalesReport.created_at.desc())) if in_scope(r,who,scope)]
+            rows=[r for r in session.scalars(select(SalesReport).order_by(SalesReport.created_at.desc())) if in_scope(r,who,scope)]
+            index=registry(session) if any(r.status=='preview' and r.owner_id==who['id'] for r in rows) else None
+            result=[]
+            for row in rows:
+                item=serialize_report(row,who)
+                if row.status=='preview' and row.owner_id==who['id']:
+                    # Existing uploads can resume with today's recognizer without
+                    # changing archived originals or previously committed facts.
+                    item['metadata']={'sheets':describe_sales_sheets(json.loads(row.payload),row.filename,index)}
+                result.append(item)
+            return result
 
     @router.post('/imports/{identifier}/rematch')
     def rematch(identifier:UUID,request:Request):
@@ -753,7 +815,11 @@ def build_sales_router(engine,directory):
                 warnings.append('按销售报告的实际起止日期汇总同期广告；推广占比 = 同期广告花费 ÷ 业务销售额 × 100%，与 ACOS 不同。')
                 warnings.append('广告仅汇总当前有权查看且与商品对应的已上传记录；有记录天数不代表全部广告已上传，无记录日期不补零。')
                 if any(v.get('ad_ambiguous') for v in items):warnings.append('部分广告对应多个不同周期或分析对象，未重复分摊花费；请核对商品关系或切换更上级维度。')
-            else:warnings.append('广告销售额为 7 天归因口径，不等同于业务报告总销售额；无记录的日期不补零。')
+            else:
+                bases={v['data'].get('_ad_attribution_basis','7_day') for v in items}
+                warnings.append('广告销售额使用源报表归因口径，不等同于业务报告总销售额；无记录的日期不补零。' if 'source_report' in bases
+                                else '广告销售额为 7 天归因口径，不等同于业务报告总销售额；无记录的日期不补零。')
+                if len(bases)>1:warnings.append('当前同时包含明确的 7 天归因报表与未标归因窗口的报表，请核对源报表窗口；广告花费按实际日期统计。')
             groups=defaultdict(list)
             for item in items:groups[item['dimensions'].get(settings.group_by) or '待确认 / 未匹配'].append(item)
             grouped=[{'name':name,'rows':len(values),'metrics':totals([v['metrics'] for v in values])} for name,values in groups.items()]

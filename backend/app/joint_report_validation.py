@@ -70,6 +70,9 @@ def normalize_report_shape(draft):
                 if item.get(field) is not None and not isinstance(item[field], str):
                     report_error(f'{path}.{field}', '应为文本。')
             if key in ('sections', 'scorecard'): refs(item, 'refs', path)
+            if key == 'sections' and 'brief' in item:
+                from app.joint_report_insights import normalize_brief
+                item['brief'] = normalize_brief(item, path)
             if key == 'voc':
                 refs(item, 'positive_refs', path); refs(item, 'negative_refs', path)
             if key == 'products':

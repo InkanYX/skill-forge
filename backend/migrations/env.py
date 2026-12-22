@@ -6,6 +6,7 @@ from app import keyword_rankings  # Register keyword snapshot tables.
 from app import keyword_trends  # Register keyword history and observed events.
 from app import material_registry  # Register team material master data.
 from app import sales_analysis  # Register versioned sales report tables.
+from app import historical_ads_models  # Independent historical advertising library.
 from app import inbound_events  # Register authenticated integration inbox.
 from app import category_research  # Category evidence and product adaptation.
 from app import competitor_monitor_models  # Scheduled competitor price/image monitoring.

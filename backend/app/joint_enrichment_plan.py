@@ -8,6 +8,7 @@ from app.joint_market_data import proposals as market_proposals
 from app.joint_market_dimensions import proposals as dimension_proposals
 from app.joint_sampling import family_fallback, review_actions
 from app.joint_keyword_depth import proposals as depth_proposals, history_proposals
+from app.joint_collection_policy import product_gaps, batch_arguments
 
 
 def next_call(config, result, catalogs, index):
@@ -47,10 +48,13 @@ def next_call(config, result, catalogs, index):
         add(*action)
     for action in depth_proposals(config, result, index):
         add(*action)
-    if not attempted('xiyou', 'get_asin_info'):
-        add('xiyou', 'get_asin_info', {'country': market, 'asins': selected[:100]})
+    gaps = product_gaps(config, result, selected)
+    pending_info = [a for a in selected if gaps[a] and not attempted('xiyou', 'get_asin_info', a)]
+    if pending_info:
+        add('xiyou', 'get_asin_info', {'country': market, 'asins': pending_info[:100]})
     pending_traffic = [a for a in selected if a not in {r['asin'] for r in index['traffic']}]
-    if pending_traffic and not attempted('xiyou', 'get_asin_traffic'):
+    pending_traffic = [a for a in pending_traffic if not attempted('xiyou', 'get_asin_traffic', a)]
+    if pending_traffic:
         add('xiyou', 'get_asin_traffic', {'country': market, 'asins': pending_traffic[:100]})
     for action in history_proposals(config, result, index):
         add(*action)
@@ -111,6 +115,8 @@ def next_call(config, result, catalogs, index):
         # Do not guess an automatic call against a schema without named fields.
         if not schema.get('properties'):
             continue
+        call['arguments'], batch = batch_arguments(call['provider'], call['tool'], call['arguments'], schema, result)
+        if batch: choice['batch_policy'] = batch
         args = source_arguments(call['provider'], call['arguments'])
         if selection_issue(choice, catalogs):
             continue

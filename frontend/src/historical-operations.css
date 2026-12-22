@@ -1,0 +1,19 @@
+.hop-nav,.hop-controls,.hop-summary{display:flex;align-items:center;flex-wrap:wrap;gap:10px}
+.hop-nav{margin:18px 0;gap:5px}
+.hop-nav button,.hop-summary button,.hop-link{background:transparent;color:#456457;border:0;border-radius:8px;padding:9px 14px;font:inherit;font-size:13px;cursor:pointer}
+.hop-nav button:hover,.hop-summary button:hover,.hop-link:hover{background:#e4eee7}
+.hop-nav button[aria-pressed=true]{background:#174d40;color:white}
+.hop-controls{align-items:flex-end;margin:10px 0}
+.hop-controls label{display:grid;gap:6px;font-size:12px;color:#51675c}
+.hop-controls input,.hop select{border:1px solid #cfddd5;background:white;padding:8px;border-radius:7px;color:#203f33;min-height:36px}
+.hop-controls input{width:110px}
+.hop>p{font-size:13px;color:#536b60;line-height:1.65;margin:6px 0}
+.hop .ha-kpis strong{font-size:clamp(15px,1.5vw,24px);overflow-wrap:anywhere}
+.hop-plot{position:relative;margin:14px 0;font:11px system-ui;fill:#557166;font-variant-numeric:tabular-nums}
+.hop-plot svg{display:block;width:100%;overflow:visible}
+.hop-tip{position:absolute;pointer-events:none;top:0;padding:14px 18px;background:#143a32f7;color:#fff;border-radius:12px;font-size:12px;box-shadow:0 8px 24px #1d4b3826;min-width:255px}
+.hop-tip div{display:flex;justify-content:space-between;gap:14px;margin-top:8px;color:#d2e8dd}
+.hop-tip strong{color:white}
+.hop-summary{justify-content:space-between;background:#eef5ee;padding:12px 16px;border-radius:10px;color:#245544;font-size:13px;margin:12px 0}
+.hop .ha-table-wrap td:first-child{max-width:310px;white-space:normal;overflow-wrap:anywhere}
+.hop-link{font-size:11px;display:block;padding:3px 0;color:#65786f}
